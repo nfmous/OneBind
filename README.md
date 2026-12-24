@@ -1,2 +1,85 @@
-# OneBind
-A single bind for all menus
+# OneBind 1.0
+
+**One key for every mod menu.** OneBind is a small [VISE](https://github.com/letilav0/VISE) plugin. Press F6 and it lists every installed mod that has a menu of its own. Pick one and it opens. Back out of it and the list is there again, ready for the next one.
+
+No more remembering which mod sits on which key, and no more two mods fighting over the same one.
+
+<!-- Screenshots: put them in docs/images and add them here, for example
+![The OneBind list in the game](docs/images/list.png)
+-->
+
+*For VISE 0.9.8, game build 1.0.2.1.*
+
+## What it does
+
+- **Finds mods by itself.** Mods need no support for OneBind and nothing has to be registered.
+- **Opens any of them from one list,** with keyboard, mouse or controller.
+- **Comes back when you back out,** so you can go through several menus in a row.
+- **Hands over completely.** Once a mod's menu is open, every key except F6 goes to that mod, and its controls are its own.
+- **Leaves mods alone.** No mod file is changed, and what a mod draws is not altered.
+
+## Install
+
+1. Close the game.
+2. Open the `bin` folder that has `vise_core.dll` in it.
+3. Copy the `plugins` and `scripts` folders from [OneBind1.0.zip](release/OneBind1.0.zip) into it.
+4. Start the game and press F6.
+
+Keep the file names. The `!!` makes OneBind load before the mods it lists.
+
+To remove it, delete `plugins\!!OneBind.asi`, `plugins\!!OneBind.ini` and `scripts\OneBind.luau`. Every mod goes back to its own key.
+
+## Use
+
+| | Keyboard and mouse | Controller |
+|---|---|---|
+| Open or close the list | F6 | Hold both stick clicks |
+| Move | Up / Down, or point | D-pad or left stick |
+| Open a mod | Enter or click | A / Cross |
+| Back to the list | The mod's own back key | The mod's own back button |
+| Close everything | F6 | Hold both stick clicks |
+| Set a mod's key | K | |
+
+The controller works in the list itself. Whether it works inside a mod's menu is up to that mod.
+
+If a row says **Set key**, OneBind could not find the key that opens that mod. Select it, press the key once, and it is remembered.
+
+## Settings
+
+`plugins\!!OneBind.ini` is written on the first start.
+
+| Setting | Default | |
+|---|---|---|
+| `MenuKey` | `F6` | The key that opens the list: a name, or a Windows key code |
+| `ControllerOpens` | `1` | `0` turns the stick shortcut off |
+| `[Keys]` | | Keys you set yourself, one line per mod |
+
+## What is listed
+
+- Plugins (`.asi`) that listen for keys and draw on VISE's overlay.
+- VISE's own menu, with the pages other mods add to it.
+- Scripts in `scripts` that name their menu key, for example `menu_key = "F12"`.
+
+Not listed: mods that draw their own overlay outside VISE, and the launcher's own menu.
+
+## How it works
+
+1. **It loads first.** VISE starts each plugin by looking up its start function. OneBind stands in for that lookup, in memory only, and gives every later plugin a copy of VISE's function table in which registering a key or a drawing callback passes through OneBind. That is how it knows which mods have a menu.
+2. **It finds the key** in the mod's INI file or script.
+3. **It presses that key for that one mod.** Other mods on the same key do not notice. This is also why several mods can share F6: they no longer get it from the keyboard, only from OneBind.
+4. **It notices when the menu closes.** A menu is a lot of extra text. OneBind counts how much text a mod draws, and when that drops back to what it was before, the list returns. The text itself goes straight from the mod to VISE.
+
+While the list is open, the game gets no keyboard, mouse or controller input. If a future VISE starts plugins in another way, `vise.log` says "cannot see other mods" and everything else runs as usual.
+
+## Known limits
+
+- Mods with their own controller shortcut keep it. If one also uses both stick clicks, both menus open: turn off one of the two shortcuts.
+- If all of VISE's 16 shared canvases are in use by other mods, OneBind shows its text in VISE's font instead of Inter.
+
+## Build
+
+Needs Visual Studio's C++ tools and VISE's `vise.h`. Set `VISE_SDK` to the folder that holds it and run `build.cmd`. The result is in `dist`.
+
+## License
+
+[MIT](LICENSE). VISE and the Inter font are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
