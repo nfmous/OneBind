@@ -4,9 +4,11 @@
 
 No more remembering which mod sits on which key, and no more two mods fighting over the same one.
 
-<!-- Screenshots: put them in docs/images and add them here, for example
-![The OneBind list in the game](docs/images/list.png)
--->
+![Press F6: every mod menu in one list](docs/images/1-open-the-list.png)
+
+![Pick a mod: its own menu opens, with its own controls](docs/images/2-pick-a-mod.png)
+
+![Back out: the list is there again, ready for the next one](docs/images/3-back-to-the-list.png)
 
 *For VISE 0.9.8, game build 1.0.2.1.*
 
