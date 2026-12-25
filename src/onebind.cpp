@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 #include <vise.h>
+#include "canvasapi.h"
 #include "padguard.hpp"
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -37,7 +38,7 @@ namespace fs = filesystem;
 
 vise_host_api_v1 api{};
 fs::path plugins, iniPath; // ...\plugins, ...\plugins\!!OneBind.ini
-constexpr const char *Version = "1.0.0";
+constexpr const char *Version = "1.1.1";
 
 vise_str_view_t view(const char *s) { return {s, strlen(s)}; }
 double seconds() {
@@ -126,9 +127,10 @@ int keyFromScript(const string &text) {
   return regex_search(text, m, named) ? keyCode(m[1]) : 0;
 }
 
+#include "look.hpp"
 // ---- settings -----------------------------------------------------------------
 int menuKey = VK_F6;
-bool padOpens = true;
+bool padOpens = true, checkUpdates = true;
 map<string, int> taught; // file name -> key the player pressed for it
 mutex saveGate;
 void save() {
@@ -136,7 +138,10 @@ void save() {
   ofstream out(iniPath, ios::binary | ios::trunc);
   out << "[OneBind]\r\n; Opens OneBind. A name such as F6 or a Windows key code.\r\nMenuKey = "
       << keyName(menuKey) << "\r\n; 1 = holding both stick clicks opens it too\r\nControllerOpens = "
-      << int(padOpens) << "\r\n\r\n; Keys OneBind presses for mods that do not say theirs in an INI.\r\n[Keys]\r\n";
+      << int(padOpens) << "\r\n; 1 = look on GitHub for a newer OneBind when the game starts\r\nCheckForUpdates = "
+      << int(checkUpdates) << "\r\n\r\n[Look]\r\n";
+  writeLook(out);
+  out << "\r\n; Keys OneBind presses for mods that do not say theirs in an INI.\r\n[Keys]\r\n";
   for (auto &[name, vk] : taught)
     out << name << " = " << keyName(vk) << "\r\n";
 }
@@ -159,14 +164,21 @@ void load() {
       continue;
     string k = row.substr(0, eq), v = row.substr(eq + 3);
     int vk = keyCode(v);
-    if (keys && vk)
-      taught[k] = vk;
+    if (keys) {
+      if (vk)
+        taught[k] = vk;
+    } else if (readLook(k, v))
+      continue;
     else if (k == "MenuKey" && vk)
       menuKey = vk;
     else if (k == "ControllerOpens")
       padOpens = v != "0";
+    else if (k == "CheckForUpdates")
+      checkUpdates = v != "0";
   }
 }
+
+#include "update.hpp"
 
 // ---- how much a mod draws ----------------------------------------------------
 // A menu shows up as extra text over what the mod draws anyway.
@@ -221,6 +233,8 @@ HMODULE viseMenu = nullptr, luau = nullptr;
 // ---- OneBind's state ------------------------------------------------------------
 enum State { Closed, Listing, Waiting, Inside };
 atomic<int> state{Closed};
+enum Page { ListPage, LookPage, ColourPage };
+atomic<int> page{ListPage}; // while Listing
 Mod target;                // Waiting: about to open. Inside: open now
 double since = 0;
 bool seenOpen = false, asking = false;
@@ -723,6 +737,7 @@ bool (*handsOff)() = [] { // nothing held that the next menu would also react to
 };
 void go(State s) {
   state = s;
+  page = ListPage;
   since = clockNow();
   asking = false;
 }
@@ -750,11 +765,19 @@ void toggleList() {
     leave();
   }
 }
-void pick(int i) {
-  if (i < 0 || i >= int(mods.size()))
+namespace custom {
+void open();
+void press(int vk);
+}
+void pick(int i) { // the row after the last mod opens the customization menu
+  if (i < 0 || i > int(mods.size()))
     return;
   row = i;
   note.clear();
+  if (i == int(mods.size())) {
+    custom::open();
+    return;
+  }
   target = mods[i];
   if (!target.vk) {
     asking = true;
@@ -812,6 +835,8 @@ void listPress(int vk) { // while the list shows
   lock_guard<recursive_mutex> lock(nav);
   if (state != Listing)
     return;
+  if (page != ListPage)
+    return custom::press(vk);
   int n = int(mods.size());
   if (asking) {
     if (vk == VK_ESCAPE)
@@ -821,13 +846,15 @@ void listPress(int vk) { // while the list shows
     return;
   }
   switch (vk) {
-  case VK_UP: row = n ? (row + n - 1) % n : 0; break;
-  case VK_DOWN: row = n ? (row + 1) % n : 0; break;
+  case VK_UP: row = (row + n) % (n + 1); break;
+  case VK_DOWN: row = (row + 1) % (n + 1); break;
   case VK_HOME: row = 0; break;
-  case VK_END: row = max(0, n - 1); break;
-  case VK_RETURN: case VK_SPACE: case VK_RIGHT: pick(row); break;
+  case VK_END: row = n; break;
+  case VK_RETURN: case VK_SPACE: pick(row); break;
+  case VK_RIGHT: if (row < n) pick(row); break;
+  case 'C': note.clear(); custom::open(); break;
   case 'K':
-    if (n && mods[row].kind != ViseMenu) {
+    if (row < n && mods[row].kind != ViseMenu) {
       target = mods[row];
       note.clear();
       asking = true;
@@ -845,7 +872,7 @@ void VISE_CALL onKey(void *, uint32_t vk, int32_t down, uint32_t mods) {
   if (!down)
     return;
   bool repeat = mods & VISE_KEY_MOD_REPEAT;
-  if (repeat && vk != VK_UP && vk != VK_DOWN)
+  if (repeat && vk != VK_UP && vk != VK_DOWN && !(page != ListPage && (vk == VK_LEFT || vk == VK_RIGHT)))
     return;
   lock_guard<mutex> lock(queueGate);
   if (queue.size() < 32)
@@ -935,18 +962,22 @@ void step() {
   }
   if (s != Listing || on)
     return;
-  uint32_t way = live & (Up | Down);
+  const uint32_t ways = page == ListPage ? Up | Down : Up | Down | Left | Right;
+  uint32_t way = live & ways;
   bool repeat = way && !(fresh & way) && t >= again;
-  if (fresh & (Up | Down))
+  if (fresh & ways)
     again = t + .4;
   else if (repeat)
     again = t + .1;
-  if (fresh & (Up | Down | A | B))
+  if (fresh & (ways | A | B))
     padHints = true;
-  if ((fresh | (repeat ? way : 0)) & Up)
+  const uint32_t go = (fresh | (repeat ? way : 0)) & ways;
+  if (go & Up)
     listPress(VK_UP);
-  else if ((fresh | (repeat ? way : 0)) & Down)
+  else if (go & Down)
     listPress(VK_DOWN);
+  else if (go)
+    listPress(go & Left ? VK_LEFT : VK_RIGHT);
   else if (fresh & A)
     listPress(VK_RETURN);
   else if (fresh & B)
@@ -960,9 +991,17 @@ const char *name(uint32_t b) {
 
 // ---- drawing ------------------------------------------------------------------
 // Sizes are for a 1080-line screen. Pad: sheet edge to text; Inset: sheet edge to rows.
-constexpr double Pad = 28, Inset = 12, RowH = 76, RowsTop = 100, Icon = 44, Gap = 16,
-                 LineH = 24, HintH = 40, Margin = 24;
+constexpr double Pad = 28, Inset = 12, Icon = 44, Gap = 16, Margin = 24;
+const string customLabel = "Customize";
+double rowRound() { return look.corners * 5 / 7.; }
+void sheet(Panel &p, double w, double h) { // the panel itself, with a soft shadow
+  for (int i = 6; i; i--)
+    p.rect(-i * 2, 4 - i * 2, w + i * 4, h + i * 4, 0, .07 * look.opacity / 100, look.corners + i * 2);
+  p.rect(0, 0, w, h, ink::surface, look.opacity / 100., look.corners);
+}
+#include "custom.hpp"
 Mouse (*mouseSource)(const vise_draw_api_v1 *, double, double, double) = readMouse;
+bool toastUp = false;
 double openness = 0, scroll = 0, sheetW = 0, marker = -1;
 
 string monogram(const string &name) {
@@ -983,14 +1022,16 @@ void prepare(const vise_draw_api_v1 *d) {
   static size_t next = 0;
   static double height = 0;
   static int calm = 0;
-  if (height != d->viewport_height) {
+  static int font = 0, size = 0;
+  if (height != d->viewport_height || font != look.font || size != look.size) {
     height = d->viewport_height;
+    font = look.font, size = look.size;
     calm = 0;
   }
   if (calm > 120) {
     if (next < todo.size()) {
       auto &t = todo[next++];
-      type.ink(t.s, t.size * max(.5, height / 1080.), t.strong);
+      type.ink(t.s, t.size * max(.5, height / 1080.) * look.size / 100, t.strong);
     }
     return;
   }
@@ -1001,14 +1042,17 @@ void prepare(const vise_draw_api_v1 *d) {
   next = 0;
   todo = {{"OneBind", 30, true}, {to_string(mods.size()) + (mods.size() == 1 ? " mod" : " mods"), 17, false},
           {"Back out of a mod to return here.", 17, false}};
-  for (auto key : {"Arrows", "Enter", "K", "Esc", "D-pad"})
+  for (auto key : {"Arrows", "Enter", "K", "C", "Esc", "D-pad"})
     todo.push_back({key, 15, true});
+  todo.push_back({customLabel, 18, false});
   for (auto what : {"Move", "Open", "Set key", "Close"})
     todo.push_back({what, 15, false});
   for (auto &m : mods) {
     todo.push_back({m.name, 21, true});
-    todo.push_back({m.file, 16, false});
-    todo.push_back({monogram(m.name), 20, true});
+    if (look.files)
+      todo.push_back({m.file, 16, false});
+    if (look.icons)
+      todo.push_back({monogram(m.name), 20, true});
   }
 }
 void drawList(const vise_draw_api_v1 *d, double dt) {
@@ -1016,9 +1060,11 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   bool on = state == Listing || state == Waiting;
   openness = ease(openness, on ? 1 : 0, dt, 18);
   if (openness <= 0) {
+    custom::shown = 0;
     sheetW = 0;
     marker = -1;
-    type.close(d);
+    if (!toastUp)
+      type.close(d);
     prepare(d);
     return;
   }
@@ -1026,21 +1072,30 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   double u = max(.5, d->viewport_height / 1080.);
   double tallest = d->viewport_height / u - 2 * Margin, widest = d->viewport_width / u - 2 * Margin;
   Panel p{d, 0, Margin * u, u, min(1., openness * 1.6)};
+  const double k = p.k = look.size / 100.;
+  const double RowH = look.files ? 28 + 48 * k : 28 + 26 * k, RowsTop = 64 + 36 * k, LineH = 24 * k,
+               HintH = 12 + 28 * k, SetH = 26 + 26 * k;
+  const double lead = look.icons ? Icon + Gap : 0; // before a mod's name
 
   // Which rows show.
   static double mx = -1, my = -1;
   p.ox = (Margin - (1 - openness) * 48) * u;
   if (state == Listing)
     p.mouse = mouseSource(d, p.ox, p.oy, u);
+  const Mouse mouse = p.mouse;
   bool moved = p.mouse.live && (abs(p.mouse.x - mx) + abs(p.mouse.y - my) > 3 || p.mouse.click);
   if (moved)
     mx = p.mouse.x, my = p.mouse.y, padHints = false;
-  constexpr double FootMost = 3 * LineH + 2 * HintH + 52;
+  const bool stirred = moved;
+  const int opened = page; // a click that opens the other sheet is not also a click in it
+  if (page != ListPage) // the mouse belongs to the customization menu
+    p.mouse = {}, moved = false;
+  const double FootMost = 3 * LineH + 2 * HintH + 52 + SetH + 8;
   int n = int(mods.size()), fit = max(1, int((tallest - RowsTop - FootMost) / RowH)), shown = min(n, fit);
   if (p.mouse.wheel)
     scroll -= p.mouse.wheel;
   else if (!moved)
-    scroll = clamp(scroll, double(row - fit + 1), double(row));
+    scroll = clamp(scroll, double(min(row, n - 1) - fit + 1), double(min(row, max(0, n - 1))));
   scroll = clamp(round(scroll), 0., double(max(0, n - fit)));
   int first = int(scroll);
 
@@ -1049,6 +1104,7 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
                press = "Press the key that opens this menu", setKey = "Set key";
   const string about = !note.empty() ? note
                        : asking      ? "You only need to do this once."
+                       : row == n    ? "Change the font, colors and more."
                        : n           ? "Back out of a mod to return here."
                                      : "Mods appear here once they load.";
   double inner = max(p.width(title, 30, true) + 32 + p.width(total, 17), min(560., p.width(about, 17)));
@@ -1056,13 +1112,16 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
     auto &m = mods[i];
     bool ask = i == row && asking;
     double end = ask ? 0 : 36 + (m.vk ? 0 : p.width(setKey, 15, true) + 24 + 12);
-    inner = max(inner, Icon + Gap + max(p.width(m.name, 21, true), p.width(ask ? press : m.file, 16)) + end);
+    inner = max(inner, lead + max(p.width(m.name, 21, true), ask ? p.width(press, 16) : look.files ? p.width(m.file, 16) : 0) + end);
   }
+  inner = max(inner, p.width(customLabel, 18) + 24 + 28 * k + 60);
   vector<pair<string, string>> hints;
   if (padHints)
     hints = {{"D-pad", "Move"}, {pad::name(pad::A), "Open"}, {pad::name(pad::B), asking ? "Cancel" : "Close"}};
   else if (asking)
     hints = {{"Esc", "Cancel"}};
+  else if (row == n)
+    hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"Esc", "Close"}};
   else
     hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"K", "Set key"}, {"Esc", "Close"}};
   for (auto &h : hints)
@@ -1082,23 +1141,23 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
     at += w + 20;
   }
   double foot = RowsTop + shown * RowH + 8;
-  double H = foot + 20 + lines.size() * LineH + 12 + hintRows * HintH + 12;
+  double H = foot + 8 + SetH + 12 + lines.size() * LineH + 12 + hintRows * HintH + 12;
 
-  for (int i = 6; i; i--) // soft shadow
-    p.rect(-i * 2, 4 - i * 2, W + i * 4, H + i * 4, 0, .07, 28 + i * 2);
-  p.rect(0, 0, W, H, ink::surface, .98, 28);
+  sheet(p, W, H);
   bool clip = d->size >= offsetof(vise_draw_api_v1, pop_clip_rect) + sizeof(void *) &&
               d->push_clip_rect && d->pop_clip_rect;
   if (clip) // text waits for the sheet to grow around it
     d->push_clip_rect(d->ctx, p.ox, p.oy, W * u, H * u);
 
-  p.text(Pad, 50, title, 30, ink::onSurface, true);
-  p.text(W - Pad, 53, total, 17, ink::onVariant, false, 2);
+  p.text(Pad, 28 + 22 * k, title, 30, ink::onSurface, true);
+  p.text(W - Pad, 31 + 22 * k, total, 17, ink::onVariant, false, 2);
 
-  if (n) {
+  if (row >= n)
+    marker = -1;
+  else {
     double to = row - first;
     marker = marker < 0 || abs(marker - to) > 3 ? to : ease(marker, to, dt, 28);
-    p.rect(Inset, RowsTop + marker * RowH, W - 2 * Inset, RowH - 4, ink::selected, 1, 20);
+    p.rect(Inset, RowsTop + marker * RowH, W - 2 * Inset, RowH - 4, ink::selected, 1, rowRound());
   }
   for (int i = first; i < first + shown; i++) {
     auto &m = mods[i];
@@ -1106,18 +1165,24 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
     if (moved && !asking && p.over(x, y, w, RowH))
       row = i;
     bool focus = row == i, ask = focus && asking;
-    double cy = y + h / 2, tx = Pad + Icon + Gap;
-    p.rect(Pad, cy - Icon / 2, Icon, Icon, focus ? ink::primary : ink::tonal, 1, Icon / 2);
-    p.text(Pad + Icon / 2, cy, monogram(m.name), 20, focus ? ink::onPrimary : ink::onTonal, true, 1);
-    p.text(tx, cy - 13, m.name, 21, focus ? ink::onSelected : ink::onSurface, true);
-    p.text(tx, cy + 14, ask ? press : m.file, 16,
-           ask ? ink::primary : focus ? ink::onSelectedVariant : ink::onVariant);
+    double cy = y + h / 2, tx = Pad + lead;
+    if (look.icons) {
+      p.rect(Pad, cy - Icon / 2, Icon, Icon, focus ? ink::primary : ink::tonal, 1, Icon / 2);
+      p.text(Pad + Icon / 2, cy, monogram(m.name), 20, focus ? ink::onPrimary : ink::onTonal, true, 1);
+    }
+    if (look.files) {
+      p.text(tx, cy - 13 * k, m.name, 21, focus ? ink::onSelected : ink::onSurface, true);
+      p.text(tx, cy + 14 * k, ask ? press : m.file, 16, focus ? ink::onSelectedVariant : ink::onVariant);
+    } else if (ask)
+      p.text(tx, cy, press, 16, ink::onSelected);
+    else
+      p.text(tx, cy, m.name, 21, focus ? ink::onSelected : ink::onSurface, true);
     if (!ask) {
       p.chevron(W - Pad - 6, cy, focus ? ink::onSelected : ink::onVariant);
       if (!m.vk) {
-        double k = p.width(setKey, 15, true) + 24;
-        p.rect(W - Pad - 24 - k, cy - 15, k, 30, ink::notice, .16, 15);
-        p.text(W - Pad - 24 - k / 2, cy, setKey, 15, ink::notice, true, 1);
+        double w = p.width(setKey, 15, true) + 24;
+        p.rect(W - Pad - 24 - w, cy - 15 * k, w, 30 * k, ink::notice, .16, 15);
+        p.text(W - Pad - 24 - w / 2, cy, setKey, 15, focus ? ink::onSelected : ink::notice, true, 1);
       }
     }
     if (p.clicked(x, y, w, h) && !asking)
@@ -1129,7 +1194,24 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   }
 
   p.rect(Pad, foot, W - 2 * Pad, 1, ink::outline);
-  double y = foot + 20 + LineH / 2;
+  { // the way to the customization menu
+    double top = foot + 8, cy = top + SetH / 2;
+    if (moved && !asking && p.over(Inset, top, W - 2 * Inset, SetH))
+      row = n;
+    bool focus = row == n;
+    if (focus)
+      p.rect(Inset, top, W - 2 * Inset, SetH, ink::selected, 1, rowRound());
+    p.text(Pad, cy, customLabel, 18, focus ? ink::onSelected : ink::onSurface);
+    p.chevron(W - Pad - 6, cy, focus ? ink::onSelected : ink::onVariant);
+    if (!padHints && !asking) {
+      double w = max(28 * k, p.width("C", 15, true) + 18);
+      p.rect(W - Pad - 24 - w, cy - 14 * k, w, 28 * k, ink::raised, 1, 8);
+      p.text(W - Pad - 24 - w / 2, cy, "C", 15, ink::onSurface, true, 1);
+    }
+    if (p.clicked(Inset, top, W - 2 * Inset, SetH) && !asking)
+      pick(n);
+  }
+  double y = foot + 8 + SetH + 12 + LineH / 2;
   for (auto &l : lines) {
     p.text(Pad, y, l, 17, note.empty() ? ink::onVariant : ink::notice);
     y += LineH;
@@ -1145,7 +1227,69 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   }
   if (clip)
     d->pop_clip_rect(d->ctx);
+  p.mouse = page == ListPage || opened != page ? Mouse{} : mouse;
+  custom::draw(d, p, W, dt, stirred);
   type.finish(d);
+}
+
+// A newer version exists: say so once, at the right edge, for about ten seconds.
+void drawToast(const vise_draw_api_v1 *d, double dt) {
+  static bool settled = false;
+  static double shown = 0;
+  static string change;
+  static update::Place place;
+  constexpr double Lasts = 10, Fade = .25, H = 96, Top = 150, In = 24;
+  static auto spot = canvasapi::toast("onebind_update", "OneBind update"); // lines up with others if CanvasAPI is there
+  if (settled || !checkUpdates) {
+    if (toastUp)
+      place.release(), spot.hide();
+    settled = settled || toastUp;
+    toastUp = false;
+    return;
+  }
+  if (!toastUp) {
+    if (update::result == update::Looking)
+      return;
+    update::Number mine{};
+    update::parse(Version, mine);
+    bool newer = update::result == update::Done && update::newest > mine;
+    say(update::result == update::Failed ? "could not look for a newer version"
+        : newer ? "version " + update::text(update::newest) + " is out: " + update::Page
+                : "up to date (newest release: " + update::text(update::newest) + ")");
+    if (!newer) {
+      settled = true;
+      return;
+    }
+    change = update::text(mine) + " -> " + update::text(update::newest);
+    place.take();
+    toastUp = true;
+    shown = 0;
+  }
+  if (openness <= 0) // else the list has done it this frame
+    type.open(d);
+  double u = max(.5, d->viewport_height / 1080.);
+  double a = sat(min(shown, Lasts - shown) / Fade);
+  Panel p{d, 0, 0, u, a};
+  const string from = string("Get updates @ ") + update::Page;
+  double w = max({p.width("OneBind", 20, true), p.width(change, 18), p.width(from, 16)}) + 2 * In;
+  auto at = spot.place(d->viewport_width - (w + Margin) * u, (Top + place.index * (H + 12)) * u, w * u, H * u);
+  p.ox = at.x + (1 - a) * 48 * u;
+  p.oy = at.y;
+  p.alpha *= at.alpha;
+  for (int i = 4; i; i--) // soft shadow
+    p.rect(-i * 2, 3 - i * 2, w + i * 4, H + i * 4, 0, .07, 20 + i * 2);
+  p.rect(0, 0, w, H, ink::surface, .98, min(20, look.corners));
+  p.text(In, 24, "OneBind", 20, ink::onSurface, true);
+  p.text(In, 49, change, 18, ink::accentText);
+  p.text(In, 74, from, 16, ink::onVariant);
+  type.finish(d);
+  shown += dt; // time on screen, so a loading pause does not use it up
+  if (shown >= Lasts) {
+    place.release();
+    spot.hide();
+    settled = true;
+    toastUp = false;
+  }
 }
 
 void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
@@ -1187,6 +1331,8 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
   pad::step();
   follow();
   drawList(d, dt);
+  drawToast(d, dt);
+  custom::flush(state != Listing);
   guard::tick();
   guard::menu(state == Listing || state == Waiting);
 }
@@ -1251,13 +1397,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info) {
     api.subscribe_event(api.ctx, view("onebind.v1.pad"), pad::receive, nullptr, &hPad);
   scripts.margin = 6;
   guard::install();
+  type.look = look.font;
   type.start();
+  applyLook();
+  if (checkUpdates)
+    update::start();
   say(caught ? "ready; press " + keyName(menuKey)
              : string("cannot see other mods: this VISE build looks plugins up differently"));
   return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *) {
   state = Closed;
+  custom::flush(true);
   if (vise_handle_valid(hPad)) api.unsubscribe_event(api.ctx, hPad);
   if (vise_handle_valid(hTick)) api.unregister_tick(api.ctx, hTick);
   if (vise_handle_valid(hHud)) api.unregister_hud(api.ctx, hHud);

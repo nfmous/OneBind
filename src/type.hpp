@@ -1,4 +1,5 @@
-// Text for the menu, in Inter (built into the plugin) at its exact pixel size.
+// Text for the menu, in Inter (built into the plugin) or one of the looks Gaugeworks has too,
+// which come with Windows. All at their exact pixel size.
 // The overlay's own text is stretched from cached glyphs, which looks soft. Each
 // string is drawn once, in white, into one shared sheet; showing it means drawing the
 // sheet clipped to that string, tinted. VISE has only 16 canvases for all mods
@@ -8,9 +9,15 @@ struct Type {
   struct Face {
     HFONT font = nullptr; // 1000 units per em, for measuring
     double ascent = 0, height = 0, cap = 0;
+    double scale = 1; // so capitals are as tall as Inter's
+  };
+  struct Style {
+    const wchar_t *family[2]; // regular, strong
+    int weight[2];
+    double lean, stretch;
   };
   struct Ink { // where a string is on the sheet
-    int x = 0, y = 0, w = 0, h = 0;
+    int x = 0, y = 0, w = 0, h = 0, left = 0;
     double ascent = 0, cap = 0;
   };
   struct Shelf {
@@ -18,7 +25,12 @@ struct Type {
   };
   static constexpr int Pad = 2, Side = 1024; // the largest canvas VISE allows
   HDC dc = nullptr;
-  Face faces[4]; // Inter regular, semibold; Segoe UI regular, semibold
+  static constexpr int Looks = 9, Fallback = 4;
+  static constexpr const char *names[Looks] = {"Inter", "Vice Script", "Neon Tube", "Comic Book", "Executive",
+                                               "Autobahn", "Supercar", "Muscle", "Grand Tourer"};
+  Face faces[Looks * 2]; // regular and strong of each, measured when first used
+  int look = 0;
+  bool stale = false;    // the font or its size changed: start a new sheet
   bool ready = false, broken = false;
   map<string, Ink> inks;
   map<string, double> widths; // per em
@@ -27,15 +39,24 @@ struct Type {
   uint32_t canvas = 0;
   bool changed = false, refused = false, full = false;
   int misses = 0;
-  uint64_t frame = 0, wiped = 0;
+  uint64_t frame = 0, wiped = 0, filled = 0;
 
-  static const wchar_t *family(int f) {
-    static const wchar_t *n[] = {L"Inter", L"Inter SemiBold", L"Segoe UI", L"Segoe UI Semibold"};
-    return n[f];
+  static const Style &style(int f) {
+    static const Style all[Looks] = {
+        {{L"Inter", L"Inter SemiBold"}, {400, 600}, 0, 1},
+        {{L"Segoe Script", L"Segoe Script"}, {400, 700}, 0, .92},
+        {{L"Bahnschrift Light", L"Bahnschrift"}, {400, 400}, 0, 1.06},
+        {{L"Comic Sans MS", L"Comic Sans MS"}, {400, 700}, 0, 1},
+        {{L"Segoe UI", L"Segoe UI Semibold"}, {400, 600}, 0, 1},
+        {{L"Bahnschrift SemiConden", L"Bahnschrift SemiBold SemiConden"}, {400, 600}, 0, 1},
+        {{L"Segoe UI Semibold", L"Segoe UI Black"}, {600, 900}, .2, 1.06},
+        {{L"Impact", L"Impact"}, {400, 400}, .1, 1.04},
+        {{L"Palatino Linotype", L"Palatino Linotype"}, {400, 700}, 0, 1}};
+    return all[f / 2];
   }
   static HFONT make(int f, int em) {
-    return CreateFontW(-em, 0, 0, 0, f & 1 ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                       OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, family(f));
+    return CreateFontW(-em, 0, 0, 0, style(f).weight[f & 1], 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, style(f).family[f & 1]);
   }
   static wstring wide(const string &s) {
     wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0), 0);
@@ -51,24 +72,30 @@ struct Type {
         AddFontMemResourceEx(LockResource(LoadResource((HMODULE)&__ImageBase, r)),
                              SizeofResource((HMODULE)&__ImageBase, r), nullptr, &n);
       }
-    HDC at = CreateCompatibleDC(nullptr);
-    for (int f = 0; f < 4 && at; f++) {
-      auto &a = faces[f];
-      a.font = make(f, 1000);
-      TEXTMETRICW t{};
-      GLYPHMETRICS g{};
-      MAT2 one{{0, 1}, {0, 0}, {0, 0}, {0, 1}};
-      auto old = SelectObject(at, a.font);
-      GetTextMetricsW(at, &t);
-      GetGlyphOutlineW(at, L'H', GGO_METRICS, &g, 0, nullptr, &one);
-      SelectObject(at, old);
-      a.ascent = t.tmAscent / 1000.;
-      a.height = t.tmHeight / 1000.;
-      a.cap = g.gmptGlyphOrigin.y > 0 ? g.gmptGlyphOrigin.y / 1000. : .72;
-    }
-    broken = !at || !faces[0].font;
-    if (at)
-      DeleteDC(at);
+    for (int f : {0, 1, look * 2, look * 2 + 1, Fallback * 2, Fallback * 2 + 1})
+      measure(f);
+    broken = !faces[0].font;
+  }
+  Face &measure(int f) {
+    auto &a = faces[f];
+    HDC at = a.font ? nullptr : CreateCompatibleDC(nullptr);
+    if (!at)
+      return a;
+    a.font = make(f, 1000);
+    TEXTMETRICW t{};
+    GLYPHMETRICS g{};
+    MAT2 one{{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+    auto old = SelectObject(at, a.font);
+    GetTextMetricsW(at, &t);
+    auto got = GetGlyphOutlineW(at, L'H', GGO_METRICS, &g, 0, nullptr, &one);
+    SelectObject(at, old);
+    DeleteDC(at);
+    double cap = got != GDI_ERROR && g.gmptGlyphOrigin.y > 0 ? g.gmptGlyphOrigin.y / 1000. : .72;
+    a.scale = f < 2 ? 1 : faces[f & 1].cap / cap;
+    a.ascent = t.tmAscent / 1000. * a.scale;
+    a.height = t.tmHeight / 1000. * a.scale;
+    a.cap = cap * a.scale;
+    return a;
   }
   bool prepared() { // on the overlay's thread, which must own the DC
     if (!ready)
@@ -82,7 +109,9 @@ struct Type {
   // Every frame the menu shows, before anything is measured.
   void open(const vise_draw_api_v1 *d) {
     frame++;
-    if (full && (!wiped || frame - wiped > 600)) { // make room, at most now and then
+    // Make room when it is full, but not over and over if what is on show does not fit.
+    if (stale || (full && (filled - wiped > 60 || frame - wiped > 600))) {
+      stale = false;
       inks.clear();
       shelves.clear();
       sheet.clear();
@@ -117,24 +146,25 @@ struct Type {
     refused = false;
   }
 
-  // Inter, or Segoe UI for a name with letters Inter lacks (Windows fills in the rest).
+  // The chosen look, or Segoe UI for a name with letters it lacks (Windows fills in the rest).
   int faceFor(const wstring &w, bool strong) {
     vector<WORD> g(w.size());
-    SelectObject(dc, faces[strong].font);
+    SelectObject(dc, measure(look * 2 + strong).font);
     GetGlyphIndicesW(dc, w.data(), int(w.size()), g.data(), GGI_MARK_NONEXISTING_GLYPHS);
-    return strong + (count(g.begin(), g.end(), WORD(0xffff)) ? 2 : 0);
+    return strong + 2 * (count(g.begin(), g.end(), WORD(0xffff)) ? Fallback : look);
   }
   double width(const string &s, double px, bool strong) {
-    string key = (strong ? "b" : "r") + s;
+    string key = char('0' + look) + ((strong ? "b" : "r") + s);
     auto it = widths.find(key);
     if (it == widths.end()) {
       if (widths.size() > 1000)
         widths.clear();
       auto w = wide(s);
-      SelectObject(dc, faces[faceFor(w, strong)].font);
+      int f = faceFor(w, strong);
+      SelectObject(dc, measure(f).font);
       SIZE z{};
       GetTextExtentPoint32W(dc, w.data(), int(w.size()), &z);
-      it = widths.emplace(key, z.cx / 1000.).first;
+      it = widths.emplace(key, z.cx / 1000. * faces[f].scale * style(f).stretch).first;
     }
     return it->second * px;
   }
@@ -158,7 +188,7 @@ struct Type {
   // The string on the sheet, drawn there first if it is new. Drawn four times larger,
   // then averaged down.
   const Ink *ink(const string &s, double px, bool strong) {
-    string key = (strong ? "b" : "r") + to_string(lround(px * 16)) + ":" + s;
+    string key = char('0' + look) + ((strong ? "b" : "r") + to_string(lround(px * 16))) + ":" + s;
     if (auto it = inks.find(key); it != inks.end())
       return &it->second;
     if (full || !prepared())
@@ -166,13 +196,16 @@ struct Type {
     constexpr int ss = 4;
     auto text = wide(s);
     int f = faceFor(text, strong);
+    const double lean = style(f).lean;
     Ink k;
-    k.w = int(ceil(width(s, px, strong))) + 2 * Pad;
+    k.left = Pad + int(ceil(lean * faces[f].height * px * .3)); // slanted tails reach to the left
+    k.w = k.left + int(ceil(width(s, px, strong) + lean * faces[f].cap * px * 1.2)) + Pad;
     k.h = int(ceil(faces[f].height * px)) + 2 * Pad;
     k.ascent = faces[f].ascent * px + Pad;
     k.cap = faces[f].cap * px;
     if (!place(k)) {
       full = true;
+      filled = frame;
       return nullptr;
     }
     if (sheet.empty()) {
@@ -185,13 +218,20 @@ struct Type {
     void *bits = nullptr;
     HDC to = CreateCompatibleDC(nullptr);
     HBITMAP bmp = to ? CreateDIBSection(to, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
-    HFONT font = make(f, int(lround(px * ss)));
+    HFONT font = make(f, int(lround(px * faces[f].scale * ss)));
     bool ok = bmp && bits && font;
     if (ok) {
       auto oldBmp = SelectObject(to, bmp), oldFont = SelectObject(to, font);
       SetBkMode(to, TRANSPARENT);
       SetTextColor(to, RGB(255, 255, 255));
-      ok = TextOutW(to, Pad * ss, Pad * ss, text.data(), int(text.size()));
+      SetTextAlign(to, TA_BASELINE | TA_LEFT);
+      if (lean || style(f).stretch != 1) { // slanted about the baseline
+        SetGraphicsMode(to, GM_ADVANCED);
+        XFORM m{float(style(f).stretch), 0, float(-lean), 1, float(k.left * ss), float(k.ascent * ss)};
+        SetWorldTransform(to, &m);
+        ok = TextOutW(to, 0, 0, text.data(), int(text.size()));
+      } else
+        ok = TextOutW(to, k.left * ss, int(lround(k.ascent * ss)), text.data(), int(text.size()));
       GdiFlush();
       auto src = static_cast<const uint8_t *>(bits);
       for (int y = 0; y < k.h; y++)
@@ -235,7 +275,7 @@ struct Type {
     auto k = ink(s, px, strong);
     if (!k)
       return false;
-    float X = float(round(x) - Pad), Y = float(round(cy + k->cap / 2) - round(k->ascent));
+    float X = float(round(x) - k->left), Y = float(round(cy + k->cap / 2) - round(k->ascent));
     static const int missing = d->draw_canvas(d->ctx, UINT32_MAX, 0, 0, 1, 1, 0, 0, 0, 0);
     d->push_clip_rect(d->ctx, X, Y, float(k->w), float(k->h));
     bool shown = d->draw_canvas(d->ctx, canvas, X - k->x, Y - k->y, Side, Side, c.r, c.g, c.b,

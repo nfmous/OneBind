@@ -17,12 +17,9 @@ double ease(double from, double to, double dt, double rate) {
   double x = to + (from - to) * exp(-dt * rate);
   return abs(x - to) < 1e-3 ? to : x;
 }
-namespace ink { // Material roles
-constexpr int surface = 0x1b1c1f, raised = 0x303236, onSurface = 0xe6e7ea,
-              onVariant = 0xc3c7cf, outline = 0x43474e, primary = 0xa8c7fa,
-              onPrimary = 0x062e6f, selected = 0x1f4876, onSelected = 0xe3eeff,
-              onSelectedVariant = 0xbcd3f2, tonal = 0x34415a, onTonal = 0xd3e3fd,
-              notice = 0xffd08a;
+namespace ink { // Material roles; look.hpp sets them from the player's colours
+Tint surface = 0, raised = 0, onSurface = 0, onVariant = 0, outline = 0, primary = 0, accentText = 0,
+     onPrimary = 0, selected = 0, onSelected = 0, onSelectedVariant = 0, tonal = 0, onTonal = 0, notice = 0;
 }
 #include "type.hpp"
 struct Mouse {
@@ -33,6 +30,7 @@ struct Panel {
   const vise_draw_api_v1 *d;
   double ox, oy, u, alpha;
   Mouse mouse;
+  double k = 1; // text size, times this
 
   void rect(double x, double y, double w, double h, Tint c, double a = 1,
             double r = 0) {
@@ -49,6 +47,7 @@ struct Panel {
            d->draw_text_px && d->measure_text_px;
   }
   double width(const string &s, double size, bool strong = false) {
+    size *= k;
     if (type.usable(d))
       return type.width(s, size, strong);
     float w = 0, h = 0;
@@ -62,6 +61,7 @@ struct Panel {
   void text(double x, double cy, const string &s, double size, Tint c,
             bool strong = false, int align = 0) {
     x -= align * width(s, size, strong) / 2;
+    size *= k;
     if (type.usable(d) && type.draw(d, ox + x * u, oy + cy * u, s, size * u, strong, c, alpha))
       return;
     double top = oy + (cy - size * .5) * u;
@@ -89,19 +89,20 @@ struct Panel {
   bool clicked(double x, double y, double w, double h) {
     return mouse.click && over(x, y, w, h);
   }
-  void chevron(double x, double cy, Tint c) {
-    line(x - 3, cy - 6, x + 3, cy, c, 2);
-    line(x + 3, cy, x - 3, cy + 6, c, 2);
+  void chevron(double x, double cy, Tint c, bool left = false) {
+    double s = left ? -3 : 3;
+    line(x - s, cy - 6, x + s, cy, c, 2);
+    line(x + s, cy, x - s, cy + 6, c, 2);
   }
   // A key and what it does. Returns its width; draws only when asked to.
   double hint(double x, double cy, const string &key, const string &what, bool draw) {
-    double k = max(28., width(key, 15, true) + 18);
+    double w = max(28 * k, width(key, 15, true) + 18);
     if (draw) {
-      rect(x, cy - 14, k, 28, ink::raised, 1, 8);
-      text(x + k / 2, cy, key, 15, ink::onSurface, true, 1);
-      text(x + k + 8, cy, what, 15, ink::onVariant);
+      rect(x, cy - 14 * k, w, 28 * k, ink::raised, 1, 8);
+      text(x + w / 2, cy, key, 15, ink::onSurface, true, 1);
+      text(x + w + 8, cy, what, 15, ink::onVariant);
     }
-    return k + 8 + width(what, 15);
+    return w + 8 + width(what, 15);
   }
 };
 Mouse readMouse(const vise_draw_api_v1 *d, double ox, double oy, double u) {

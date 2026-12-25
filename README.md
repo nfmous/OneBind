@@ -1,4 +1,4 @@
-# OneBind 1.0
+# OneBind 1.1.1
 
 **One key for every mod menu.** OneBind is a small [VISE](https://github.com/letilav0/VISE) plugin. Press F6 and it lists every installed mod that has a menu of its own. Pick one and it opens. Back out of it and the list is there again, ready for the next one.
 
@@ -24,7 +24,7 @@ No more remembering which mod sits on which key, and no more two mods fighting o
 
 1. Close the game.
 2. Open the `bin` folder that has `vise_core.dll` in it.
-3. Copy the `plugins` and `scripts` folders from [OneBind1.0.zip](release/OneBind1.0.zip) into it.
+3. Copy the `plugins` and `scripts` folders from [OneBind1.1.1.zip](release/OneBind1.1.1.zip) into it.
 4. Start the game and press F6.
 
 Keep the file names. The `!!` makes OneBind load before the mods it lists.
@@ -41,10 +41,23 @@ To remove it, delete `plugins\!!OneBind.asi`, `plugins\!!OneBind.ini` and `scrip
 | Back to the list | The mod's own back key | The mod's own back button |
 | Close everything | F6 | Hold both stick clicks |
 | Set a mod's key | K | |
+| Customize the look | C, or **Customize** at the bottom of the list | **Customize** at the bottom of the list |
 
 The controller works in the list itself. Whether it works inside a mod's menu is up to that mod.
 
 If a row says **Set key**, OneBind could not find the key that opens that mod. Select it, press the key once, and it is remembered.
+
+## Customize
+
+Press C in the list. The options open beside it, and every change shows at once:
+
+- **Font:** Inter, Vice Script, Neon Tube, Comic Book, Executive, Autobahn, Supercar, Muscle or Grand Tourer.
+- **Font size:** 80% to 150%.
+- **File names** and **letter icons:** show or hide them.
+- **Colors:** eight themes, or your own panel, text, highlight and accent colors.
+- **Panel opacity** and **round corners.**
+- **Check for updates:** on or off.
+- **Reset the look:** puts the original look back.
 
 ## Settings
 
@@ -54,7 +67,19 @@ If a row says **Set key**, OneBind could not find the key that opens that mod. S
 |---|---|---|
 | `MenuKey` | `F6` | The key that opens the list: a name, or a Windows key code |
 | `ControllerOpens` | `1` | `0` turns the stick shortcut off |
+| `CheckForUpdates` | `1` | `0` turns the update check off. **Check for updates** in Customize does the same |
+| `[Look]` | | What you chose in Customize |
 | `[Keys]` | | Keys you set yourself, one line per mod |
+
+## Updates
+
+When the game starts, OneBind asks GitHub which release is the newest. If yours is older, a message at the right of the screen says so for about ten seconds:
+
+> **OneBind**
+> 1.1.1 -> 1.2.0
+> Get updates @ github.com/nfmous/OneBind
+
+Nothing is downloaded or installed, and the request carries nothing about you or your mods. To turn it off, use **Check for updates** in Customize.
 
 ## What is listed
 
