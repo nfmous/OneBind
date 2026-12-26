@@ -182,7 +182,7 @@ bool slider(Panel &p, double x, double cy, double w, double &v, int id, Tint tra
 }
 void draw(const vise_draw_api_v1 *d, Panel p, double listRight, double dt, bool moved) {
   static int drawn = LookPage;
-  bool on = page != ListPage && state == Listing;
+  bool on = (page == LookPage || page == ColourPage) && state == Listing;
   shown = ease(shown, on ? 1 : 0, dt, 20);
   if (shown <= 0)
     return;

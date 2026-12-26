@@ -63,6 +63,11 @@ struct Type {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()));
     return w;
   }
+  static string narrow(const wstring &w) {
+    string s(WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr), 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), int(s.size()), nullptr, nullptr);
+    return s;
+  }
   // Slow, so it is done while the game loads.
   void start() {
     ready = true;

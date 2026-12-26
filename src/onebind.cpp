@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -38,7 +39,7 @@ namespace fs = filesystem;
 
 vise_host_api_v1 api{};
 fs::path plugins, iniPath; // ...\plugins, ...\plugins\!!OneBind.ini
-constexpr const char *Version = "1.1.1";
+constexpr const char *Version = "1.2";
 
 vise_str_view_t view(const char *s) { return {s, strlen(s)}; }
 double seconds() {
@@ -82,15 +83,51 @@ int keyCode(string s) { // "F7", "0x76", "118", "VK_INSERT", "K"
   long n = strtol(s.c_str(), &end, s.rfind("0X", 0) == 0 ? 16 : 10);
   return end != s.c_str() && !*end && n >= 8 && n < 255 ? int(n) : 0;
 }
+bool extended(int vk) { // keys whose scan code is shared with the number pad
+  return (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE || vk == VK_DIVIDE ||
+         vk == VK_NUMLOCK || vk == VK_SNAPSHOT || vk == VK_APPS;
+}
 string keyName(int vk) {
   if (vk >= VK_F1 && vk <= VK_F24)
     return "F" + to_string(vk - VK_F1 + 1);
   for (auto &[name, code] : keyNames)
     if (vk == code)
       return string(1, name[0]) + lower(name + 1);
-  if (isalnum(vk))
+  if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) // not a-z: those codes are the number pad
     return string(1, char(vk));
+  wchar_t s[40]; // ";", "Num 5", "Space": as Windows calls it
+  if (int n = GetKeyNameTextW(LONG(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16 | extended(vk) << 24), s, 40); n > 0)
+    return Type::narrow(wstring(s, n));
   return "key " + to_string(vk);
+}
+string keySaved(int vk) { // a name keyCode() understands, or the key code
+  auto s = keyName(vk);
+  if (keyCode(s) != vk) {
+    char code[8];
+    snprintf(code, sizeof code, "0x%02X", vk);
+    s = code;
+  }
+  return s;
+}
+const pair<const char *, int> modNames[] = {
+    {"Ctrl+", VISE_KEY_MOD_CTRL}, {"Shift+", VISE_KEY_MOD_SHIFT}, {"Alt+", VISE_KEY_MOD_ALT}};
+string chordName(int vk, int mods, bool saved = false) { // "Ctrl+F5"
+  string s;
+  for (auto &[name, bit] : modNames)
+    if (mods & bit)
+      s += name;
+  return s + (saved ? keySaved(vk) : keyName(vk));
+}
+void readChord(string s, int &vk, int &mods) {
+  mods = 0;
+  for (bool more = true; more;) {
+    more = false;
+    for (auto &[name, bit] : modNames)
+      if (lower(s).rfind(lower(name), 0) == 0)
+        s = s.substr(strlen(name)), mods |= bit, more = true;
+  }
+  const string l = lower(s); // Esc and Backspace only here: in a mod's INI they are not what opens its menu
+  vk = s.size() == 1 && isdigit(uint8_t(s[0])) ? s[0] : l == "esc" || l == "escape" ? VK_ESCAPE : l == "backspace" ? VK_BACK : keyCode(s);
 }
 string readText(const fs::path &p, size_t most = 2 << 20) {
   ifstream in(p, ios::binary);
@@ -132,24 +169,36 @@ int keyFromScript(const string &text) {
 int menuKey = VK_F6;
 bool padOpens = true, checkUpdates = true;
 map<string, int> taught; // file name -> key the player pressed for it
+struct AddedMenu {
+  string name;
+  int vk = 0, mods = 0;
+  int closeVk = 0, closeMods = 0; // 0: the same key closes it
+  bool comeBack = true;           // show the list again once it closes
+};
+vector<AddedMenu> added; // menus the player added by hand
 mutex saveGate;
 void save() {
   lock_guard<mutex> lock(saveGate);
   ofstream out(iniPath, ios::binary | ios::trunc);
   out << "[OneBind]\r\n; Opens OneBind. A name such as F6 or a Windows key code.\r\nMenuKey = "
-      << keyName(menuKey) << "\r\n; 1 = holding both stick clicks opens it too\r\nControllerOpens = "
+      << keySaved(menuKey) << "\r\n; 1 = holding both stick clicks opens it too\r\nControllerOpens = "
       << int(padOpens) << "\r\n; 1 = look on GitHub for a newer OneBind when the game starts\r\nCheckForUpdates = "
       << int(checkUpdates) << "\r\n\r\n[Look]\r\n";
   writeLook(out);
   out << "\r\n; Keys OneBind presses for mods that do not say theirs in an INI.\r\n[Keys]\r\n";
   for (auto &[name, vk] : taught)
-    out << name << " = " << keyName(vk) << "\r\n";
+    out << name << " = " << keySaved(vk) << "\r\n";
+  out << "\r\n; Menus you added yourself: name = key. Ctrl+, Shift+ and Alt+ can go before the key."
+         "\r\n; After the key: \", close Esc\" if another key closes it, \", stay away\" if OneBind should not return by itself.\r\n[Menus]\r\n";
+  for (auto &m : added)
+    out << m.name << " = " << (m.vk ? chordName(m.vk, m.mods, true) : "none")
+        << (m.closeVk ? ", close " + chordName(m.closeVk, m.closeMods, true) : "") << (m.comeBack ? "" : ", stay away") << "\r\n";
 }
 void load() {
   if (!fs::exists(iniPath))
     return save();
   istringstream in(readText(iniPath));
-  bool keys = false;
+  bool keys = false, menus = false;
   for (string row; getline(in, row);) {
     while (!row.empty() && isspace(uint8_t(row.back())))
       row.pop_back();
@@ -157,6 +206,7 @@ void load() {
       continue;
     if (row[0] == '[') {
       keys = row == "[Keys]";
+      menus = row == "[Menus]";
       continue;
     }
     auto eq = row.rfind(" = ");
@@ -164,7 +214,22 @@ void load() {
       continue;
     string k = row.substr(0, eq), v = row.substr(eq + 3);
     int vk = keyCode(v);
-    if (keys) {
+    if (menus) {
+      AddedMenu m; // kept without a key too: the list then asks for one
+      m.name = k;
+      istringstream parts(v);
+      string part;
+      getline(parts, part, ',');
+      readChord(part, m.vk, m.mods);
+      while (getline(parts, part, ',')) {
+        part.erase(0, part.find_first_not_of(' '));
+        if (lower(part).rfind("close ", 0) == 0)
+          readChord(part.substr(6), m.closeVk, m.closeMods);
+        else if (lower(part) == "stay away")
+          m.comeBack = false;
+      }
+      added.push_back(m);
+    } else if (keys) {
       if (vk)
         taught[k] = vk;
     } else if (readLook(k, v))
@@ -197,7 +262,7 @@ struct Meter {
 
 // ---- mods ------------------------------------------------------------------
 constexpr int Slots = 64;
-enum Kind { Plugin, Script, ViseMenu };
+enum Kind { Plugin, Script, ViseMenu, Added }; // Added: by the player, by hand
 struct Hook {
   int slot;
   void *fn, *user;
@@ -221,9 +286,9 @@ vector<unique_ptr<Hook>> keys, huds;
 
 struct Mod {
   Kind kind = Plugin;
-  int slot = -1;
+  int slot = -1; // Added: which of the added menus
   string file, name;
-  int vk = 0;
+  int vk = 0, mods = 0;
 };
 vector<Mod> mods; // rebuilt whenever OneBind opens
 Meter scripts;
@@ -233,7 +298,7 @@ HMODULE viseMenu = nullptr, luau = nullptr;
 // ---- OneBind's state ------------------------------------------------------------
 enum State { Closed, Listing, Waiting, Inside };
 atomic<int> state{Closed};
-enum Page { ListPage, LookPage, ColourPage };
+enum Page { ListPage, LookPage, ColourPage, EntryPage };
 atomic<int> page{ListPage}; // while Listing
 Mod target;                // Waiting: about to open. Inside: open now
 double since = 0;
@@ -671,6 +736,10 @@ void findMods() {
       if ((m.vk = keyOf(m)))
         mods.push_back(m);
     }
+  for (int i = 0; i < int(added.size()); i++) {
+    auto &a = added[i];
+    mods.push_back({Added, i, "Added by you" + (a.vk ? ", " + chordName(a.vk, a.mods) : ""), a.name, a.vk, a.mods});
+  }
   sort(mods.begin(), mods.end(), [](auto &a, auto &b) { return lower(a.name) < lower(b.name); });
 }
 Meter *meterOf(const Mod &m) {
@@ -691,8 +760,45 @@ struct Press {
   double at = 0;
 } pressing;
 vector<Mod> presses;
+bool inFront() {
+  DWORD pid = 0;
+  GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+  return pid == GetCurrentProcessId();
+}
+bool (*gameInFront)() = inFront;
+UINT(WINAPI *sendInput)(UINT, LPINPUT, int) = SendInput;
+constexpr ULONG_PTR OurPress = 0x4F6E6542; // marks these presses as OneBind's
+// A menu added by hand can belong to any kind of mod, so its key is pressed as a keyboard would.
+void pressForAll(const Mod &m, bool down) {
+  vector<int> order;
+  for (auto &[bit, vk] : {pair<int, int>{VISE_KEY_MOD_CTRL, VK_CONTROL}, {VISE_KEY_MOD_SHIFT, VK_SHIFT}, {VISE_KEY_MOD_ALT, VK_MENU}})
+    if (m.mods & bit)
+      order.push_back(vk);
+  order.push_back(m.vk);
+  if (!down)
+    reverse(order.begin(), order.end());
+  vector<INPUT> in;
+  for (int vk : order) {
+    INPUT i{};
+    i.type = INPUT_KEYBOARD;
+    i.ki.wVk = WORD(vk);
+    i.ki.wScan = WORD(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    i.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (extended(vk) ? KEYEVENTF_EXTENDEDKEY : 0);
+    i.ki.dwExtraInfo = OurPress;
+    in.push_back(i);
+  }
+  if (sendInput(UINT(in.size()), in.data(), sizeof(INPUT)) != in.size())
+    say("Windows did not accept the key press for " + m.name);
+}
+void watchFor(const Mod &m);
 void deliver(const Mod &m, bool down) {
-  if (m.kind == Plugin) {
+  if (m.kind == Added) {
+    static bool pressed = false;
+    if (down && gameInFront())
+      watchFor(m);
+    if (down ? gameInFront() : pressed) // never type into another program
+      pressForAll(m, pressed = down);
+  } else if (m.kind == Plugin) {
     vector<pair<vise_key_fn, void *>> calls;
     {
       lock_guard<mutex> lock(gate);
@@ -720,6 +826,14 @@ void pressTick() {
     lock_guard<recursive_mutex> lock(nav);
     if (presses.empty())
       return;
+    if (presses.front().kind == Added) {
+      if (state != Closed) { // OneBind is back already, and the press would land in it
+        presses.erase(presses.begin());
+        return;
+      }
+      if (clockNow() - since < .15) // until nothing holds the keyboard back any more
+        return;
+    }
     next = presses.front();
     presses.erase(presses.begin());
   }
@@ -743,13 +857,16 @@ void go(State s) {
 }
 void showList() {
   string keep = target.file;
+  const auto kind = target.kind;
+  const int slot = target.slot;
   findMods();
   row = clamp(row, 0, max(0, int(mods.size()) - 1));
   for (int i = 0; i < int(mods.size()); i++)
-    if (mods[i].file == keep)
+    if (mods[i].file == keep && mods[i].kind == kind && mods[i].slot == slot)
       row = i;
   go(Listing);
 }
+#include "away.hpp"
 void leave() {
   escapeUntil = clockNow() + 1.5;
   go(Closed);
@@ -769,16 +886,30 @@ namespace custom {
 void open();
 void press(int vk);
 }
-void pick(int i) { // the row after the last mod opens the customization menu
-  if (i < 0 || i > int(mods.size()))
+struct Stroke {
+  int vk, mods = 0;
+  wchar_t letter = 0; // what it types, if anything
+  bool pad = false;   // from the controller
+};
+namespace entry {
+void open(int i);
+void press(const Stroke &k);
+bool wants(const Stroke &k);
+}
+int addRow() { return int(mods.size()); } // below the mods: add a menu, then customize
+int lookRow() { return addRow() + 1; }
+void pick(int i) {
+  if (i < 0 || i > lookRow())
     return;
   row = i;
   note.clear();
-  if (i == int(mods.size())) {
-    custom::open();
-    return;
-  }
+  if (i == lookRow())
+    return custom::open();
+  if (i == addRow())
+    return entry::open(-1);
   target = mods[i];
+  if (target.kind == Added && !target.vk)
+    return entry::open(target.slot);
   if (!target.vk) {
     asking = true;
     return;
@@ -799,6 +930,11 @@ void follow() { // once per frame
     // also land in the mod's menu.
     if ((!handsOff() || padBits) && t - since < 1.5)
       return;
+    if (target.kind == Added) { // leave it alone; away.hpp looks for its end
+      go(Closed);
+      presses.push_back(target);
+      return;
+    }
     if (auto m = meterOf(target))
       m->base = m->now;
     seenOpen = target.kind == ViseMenu && isOpen(target);
@@ -831,13 +967,16 @@ void follow() { // once per frame
     }
   }
 }
-void listPress(int vk) { // while the list shows
+void listPress(const Stroke &k) { // while the list shows
+  const int vk = k.vk;
   lock_guard<recursive_mutex> lock(nav);
   if (state != Listing)
     return;
+  if (page == EntryPage)
+    return entry::press(k);
   if (page != ListPage)
     return custom::press(vk);
-  int n = int(mods.size());
+  int n = int(mods.size()), rows = lookRow() + 1;
   if (asking) {
     if (vk == VK_ESCAPE)
       asking = false;
@@ -846,15 +985,19 @@ void listPress(int vk) { // while the list shows
     return;
   }
   switch (vk) {
-  case VK_UP: row = (row + n) % (n + 1); break;
-  case VK_DOWN: row = (row + 1) % (n + 1); break;
+  case VK_UP: row = (row + rows - 1) % rows; break;
+  case VK_DOWN: row = (row + 1) % rows; break;
   case VK_HOME: row = 0; break;
-  case VK_END: row = n; break;
+  case VK_END: row = rows - 1; break;
   case VK_RETURN: case VK_SPACE: pick(row); break;
   case VK_RIGHT: if (row < n) pick(row); break;
   case 'C': note.clear(); custom::open(); break;
+  case 'A': note.clear(); entry::open(-1); break;
   case 'K':
-    if (row < n && mods[row].kind != ViseMenu) {
+    if (row < n && mods[row].kind == Added) {
+      note.clear();
+      entry::open(mods[row].slot);
+    } else if (row < n && mods[row].kind != ViseMenu) {
       target = mods[row];
       note.clear();
       asking = true;
@@ -866,17 +1009,28 @@ void listPress(int vk) { // while the list shows
 
 // ---- keyboard -----------------------------------------------------------------
 mutex queueGate;
-vector<int> queue;
+vector<Stroke> queue;
+wchar_t letterOf(int vk, uint32_t mods) { // on the thread that got the key: it knows the layout and Caps Lock
+  BYTE held[256] = {};
+  if (mods & VISE_KEY_MOD_SHIFT) held[VK_SHIFT] = 0x80;
+  if (mods & VISE_KEY_MOD_CTRL) held[VK_CONTROL] = 0x80;
+  if (mods & VISE_KEY_MOD_ALT) held[VK_MENU] = 0x80;
+  held[VK_CAPITAL] = GetKeyState(VK_CAPITAL) & 1;
+  wchar_t s[4] = {};
+  int n = ToUnicodeEx(vk, MapVirtualKeyW(vk, MAPVK_VK_TO_VSC), held, s, 4, 4, GetKeyboardLayout(0)); // 4: leaves the keyboard's state alone
+  return n == 1 && s[0] >= 32 && s[0] != 127 ? s[0] : 0;
+}
 atomic<bool> padHints{false};
 void VISE_CALL onKey(void *, uint32_t vk, int32_t down, uint32_t mods) {
   if (!down)
     return;
   bool repeat = mods & VISE_KEY_MOD_REPEAT;
-  if (repeat && vk != VK_UP && vk != VK_DOWN && !(page != ListPage && (vk == VK_LEFT || vk == VK_RIGHT)))
+  if (repeat && page != EntryPage && vk != VK_UP && vk != VK_DOWN && !(page != ListPage && (vk == VK_LEFT || vk == VK_RIGHT)))
     return;
+  Stroke k{int(vk), int(mods), page == EntryPage ? letterOf(int(vk), mods) : wchar_t(0)};
   lock_guard<mutex> lock(queueGate);
   if (queue.size() < 32)
-    queue.push_back(int(vk));
+    queue.push_back(k);
 }
 
 // ---- controller (raw buttons from OneBind.luau) --------------------------------------
@@ -973,15 +1127,15 @@ void step() {
     padHints = true;
   const uint32_t go = (fresh | (repeat ? way : 0)) & ways;
   if (go & Up)
-    listPress(VK_UP);
+    listPress({VK_UP});
   else if (go & Down)
-    listPress(VK_DOWN);
+    listPress({VK_DOWN});
   else if (go)
-    listPress(go & Left ? VK_LEFT : VK_RIGHT);
+    listPress({go & Left ? VK_LEFT : VK_RIGHT});
   else if (fresh & A)
-    listPress(VK_RETURN);
+    listPress({VK_RETURN});
   else if (fresh & B)
-    listPress(VK_ESCAPE);
+    listPress({VK_ESCAPE, 0, 0, true});
 }
 const char *name(uint32_t b) {
   bool ps = family == 2 || family == 3, n = family == 4;
@@ -992,7 +1146,7 @@ const char *name(uint32_t b) {
 // ---- drawing ------------------------------------------------------------------
 // Sizes are for a 1080-line screen. Pad: sheet edge to text; Inset: sheet edge to rows.
 constexpr double Pad = 28, Inset = 12, Icon = 44, Gap = 16, Margin = 24;
-const string customLabel = "Customize";
+const string customLabel = "Customize", addLabel = "Add a mod menu";
 double rowRound() { return look.corners * 5 / 7.; }
 void sheet(Panel &p, double w, double h) { // the panel itself, with a soft shadow
   for (int i = 6; i; i--)
@@ -1000,16 +1154,15 @@ void sheet(Panel &p, double w, double h) { // the panel itself, with a soft shad
   p.rect(0, 0, w, h, ink::surface, look.opacity / 100., look.corners);
 }
 #include "custom.hpp"
+#include "entry.hpp"
 Mouse (*mouseSource)(const vise_draw_api_v1 *, double, double, double) = readMouse;
 bool toastUp = false;
 double openness = 0, scroll = 0, sheetW = 0, marker = -1;
 
 string monogram(const string &name) {
   auto letter = Type::wide(name).substr(0, 1);
-  char utf[8] = {};
   CharUpperW(letter.data());
-  WideCharToMultiByte(CP_UTF8, 0, letter.data(), int(letter.size()), utf, 7, nullptr, nullptr);
-  return utf;
+  return Type::narrow(letter);
 }
 // While the menu is closed: draw its texts ahead, one a frame, so opening it is instant.
 void prepare(const vise_draw_api_v1 *d) {
@@ -1042,8 +1195,9 @@ void prepare(const vise_draw_api_v1 *d) {
   next = 0;
   todo = {{"OneBind", 30, true}, {to_string(mods.size()) + (mods.size() == 1 ? " mod" : " mods"), 17, false},
           {"Back out of a mod to return here.", 17, false}};
-  for (auto key : {"Arrows", "Enter", "K", "C", "Esc", "D-pad"})
+  for (auto key : {"Arrows", "Enter", "K", "A", "C", "Esc", "D-pad"})
     todo.push_back({key, 15, true});
+  todo.push_back({addLabel, 18, false});
   todo.push_back({customLabel, 18, false});
   for (auto what : {"Move", "Open", "Set key", "Close"})
     todo.push_back({what, 15, false});
@@ -1060,7 +1214,7 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   bool on = state == Listing || state == Waiting;
   openness = ease(openness, on ? 1 : 0, dt, 18);
   if (openness <= 0) {
-    custom::shown = 0;
+    custom::shown = entry::shown = 0;
     sheetW = 0;
     marker = -1;
     if (!toastUp)
@@ -1090,7 +1244,7 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   const int opened = page; // a click that opens the other sheet is not also a click in it
   if (page != ListPage) // the mouse belongs to the customization menu
     p.mouse = {}, moved = false;
-  const double FootMost = 3 * LineH + 2 * HintH + 52 + SetH + 8;
+  const double FootMost = 3 * LineH + 2 * HintH + 52 + 2 * SetH + 8;
   int n = int(mods.size()), fit = max(1, int((tallest - RowsTop - FootMost) / RowH)), shown = min(n, fit);
   if (p.mouse.wheel)
     scroll -= p.mouse.wheel;
@@ -1101,29 +1255,33 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
 
   // The longest text on show sets the width. Messages wrap once they pass 560.
   const string title = "OneBind", total = to_string(n) + (n == 1 ? " mod" : " mods"),
-               press = "Press the key that opens this menu", setKey = "Set key";
+               press = "Press the key that opens this menu";
+  auto chip = [](const Mod &m) { return !m.vk ? "Set key" : m.kind == Added ? "Edit" : ""; };
   const string about = !note.empty() ? note
                        : asking      ? "You only need to do this once."
-                       : row == n    ? "Change the font, colors and more."
+                       : row == addRow()  ? "For a menu that is not in this list."
+                       : row == lookRow() ? "Change the font, colors and more."
+                       : mods[row].kind == Added ? added[mods[row].slot].comeBack ? "If you do not return here after it, press " + keyName(menuKey) + "."
+                                                                                  : "After closing it, press " + keyName(menuKey) + " to return here."
                        : n           ? "Back out of a mod to return here."
                                      : "Mods appear here once they load.";
   double inner = max(p.width(title, 30, true) + 32 + p.width(total, 17), min(560., p.width(about, 17)));
   for (int i = first; i < first + shown; i++) {
     auto &m = mods[i];
     bool ask = i == row && asking;
-    double end = ask ? 0 : 36 + (m.vk ? 0 : p.width(setKey, 15, true) + 24 + 12);
+    double end = ask ? 0 : 36 + (*chip(m) ? p.width(chip(m), 15, true) + 24 + 12 : 0);
     inner = max(inner, lead + max(p.width(m.name, 21, true), ask ? p.width(press, 16) : look.files ? p.width(m.file, 16) : 0) + end);
   }
-  inner = max(inner, p.width(customLabel, 18) + 24 + 28 * k + 60);
+  inner = max(inner, max(p.width(customLabel, 18), p.width(addLabel, 18)) + 24 + 28 * k + 60);
   vector<pair<string, string>> hints;
   if (padHints)
     hints = {{"D-pad", "Move"}, {pad::name(pad::A), "Open"}, {pad::name(pad::B), asking ? "Cancel" : "Close"}};
   else if (asking)
     hints = {{"Esc", "Cancel"}};
-  else if (row == n)
+  else if (row >= n)
     hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"Esc", "Close"}};
   else
-    hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"K", "Set key"}, {"Esc", "Close"}};
+    hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"K", mods[row].kind == Added ? "Edit" : "Set key"}, {"Esc", "Close"}};
   for (auto &h : hints)
     inner = max(inner, p.hint(0, 0, h.first, h.second, false));
   double want = min(widest, inner + 2 * Pad);
@@ -1141,7 +1299,7 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
     at += w + 20;
   }
   double foot = RowsTop + shown * RowH + 8;
-  double H = foot + 8 + SetH + 12 + lines.size() * LineH + 12 + hintRows * HintH + 12;
+  double H = foot + 8 + 2 * SetH + 12 + lines.size() * LineH + 12 + hintRows * HintH + 12;
 
   sheet(p, W, H);
   bool clip = d->size >= offsetof(vise_draw_api_v1, pop_clip_rect) + sizeof(void *) &&
@@ -1177,16 +1335,23 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
       p.text(tx, cy, press, 16, ink::onSelected);
     else
       p.text(tx, cy, m.name, 21, focus ? ink::onSelected : ink::onSurface, true);
+    bool onChip = false;
     if (!ask) {
       p.chevron(W - Pad - 6, cy, focus ? ink::onSelected : ink::onVariant);
-      if (!m.vk) {
-        double w = p.width(setKey, 15, true) + 24;
-        p.rect(W - Pad - 24 - w, cy - 15 * k, w, 30 * k, ink::notice, .16, 15);
-        p.text(W - Pad - 24 - w / 2, cy, setKey, 15, focus ? ink::onSelected : ink::notice, true, 1);
+      if (const string label = chip(m); !label.empty()) {
+        const Tint c = m.vk ? ink::accentText : ink::notice;
+        double w = p.width(label, 15, true) + 24;
+        p.rect(W - Pad - 24 - w, cy - 15 * k, w, 30 * k, focus && m.vk ? ink::onSelected : c, .16, 15);
+        p.text(W - Pad - 24 - w / 2, cy, label, 15, focus ? ink::onSelected : c, true, 1);
+        onChip = m.kind == Added && p.over(W - Pad - 24 - w, cy - 15 * k, w, 30 * k);
       }
     }
-    if (p.clicked(x, y, w, h) && !asking)
-      pick(i);
+    if (p.clicked(x, y, w, h) && !asking) {
+      if (onChip)
+        entry::open(m.slot);
+      else
+        pick(i);
+    }
   }
   if (n > shown) { // more rows than fit
     double track = shown * RowH - 12, thumb = track * shown / n;
@@ -1194,24 +1359,26 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   }
 
   p.rect(Pad, foot, W - 2 * Pad, 1, ink::outline);
-  { // the way to the customization menu
-    double top = foot + 8, cy = top + SetH / 2;
+  for (int i : {addRow(), lookRow()}) {
+    const bool add = i == addRow();
+    double top = foot + 8 + (add ? 0 : SetH), cy = top + SetH / 2;
     if (moved && !asking && p.over(Inset, top, W - 2 * Inset, SetH))
-      row = n;
-    bool focus = row == n;
+      row = i;
+    bool focus = row == i;
     if (focus)
       p.rect(Inset, top, W - 2 * Inset, SetH, ink::selected, 1, rowRound());
-    p.text(Pad, cy, customLabel, 18, focus ? ink::onSelected : ink::onSurface);
+    p.text(Pad, cy, add ? addLabel : customLabel, 18, focus ? ink::onSelected : ink::onSurface);
     p.chevron(W - Pad - 6, cy, focus ? ink::onSelected : ink::onVariant);
     if (!padHints && !asking) {
-      double w = max(28 * k, p.width("C", 15, true) + 18);
+      const char *key = add ? "A" : "C";
+      double w = max(28 * k, p.width(key, 15, true) + 18);
       p.rect(W - Pad - 24 - w, cy - 14 * k, w, 28 * k, ink::raised, 1, 8);
-      p.text(W - Pad - 24 - w / 2, cy, "C", 15, ink::onSurface, true, 1);
+      p.text(W - Pad - 24 - w / 2, cy, key, 15, ink::onSurface, true, 1);
     }
     if (p.clicked(Inset, top, W - 2 * Inset, SetH) && !asking)
-      pick(n);
+      pick(i);
   }
-  double y = foot + 8 + SetH + 12 + LineH / 2;
+  double y = foot + 8 + 2 * SetH + 12 + LineH / 2;
   for (auto &l : lines) {
     p.text(Pad, y, l, 17, note.empty() ? ink::onVariant : ink::notice);
     y += LineH;
@@ -1229,6 +1396,7 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
     d->pop_clip_rect(d->ctx);
   p.mouse = page == ListPage || opened != page ? Mouse{} : mouse;
   custom::draw(d, p, W, dt, stirred);
+  entry::draw(d, p, W, dt);
   type.finish(d);
 }
 
@@ -1313,23 +1481,25 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
     }
     s.wasBusy = busy;
   }
-  vector<int> pressed;
+  vector<Stroke> pressed;
   {
     lock_guard<mutex> lock(queueGate);
     pressed.swap(queue);
   }
-  for (int vk : pressed) {
+  for (auto &k : pressed) {
+    const int vk = k.vk;
     if (state != Closed)
       padHints = false;
     if (state == Inside && !seenOpen && (vk == VK_ESCAPE || vk == VK_BACK))
       backAt = t + .3;
-    if (vk == menuKey)
+    if (vk == menuKey && !(state == Listing && entry::wants(k)))
       toggleList();
     else
-      listPress(vk);
+      listPress(k);
   }
   pad::step();
   follow();
+  comeBack(dt);
   drawList(d, dt);
   drawToast(d, dt);
   custom::flush(state != Listing);
@@ -1408,6 +1578,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info) {
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *) {
   state = Closed;
+  if (pressing.stage && pressing.mod.kind == Added)
+    deliver(pressing.mod, false);
   custom::flush(true);
   if (vise_handle_valid(hPad)) api.unsubscribe_event(api.ctx, hPad);
   if (vise_handle_valid(hTick)) api.unregister_tick(api.ctx, hTick);

@@ -38,10 +38,6 @@ struct Panel {
       d->draw_rect(d->ctx, ox + x * u, oy + y * u, w * u, h * u, c.r, c.g, c.b,
                    a * alpha, min({r, w / 2, h / 2}) * u);
   }
-  void line(double x, double y, double X, double Y, Tint c, double t) {
-    d->draw_line(d->ctx, ox + x * u, oy + y * u, ox + X * u, oy + Y * u, c.r,
-                 c.g, c.b, alpha, t * u);
-  }
   bool px() {
     return d->size >= offsetof(vise_draw_api_v1, measure_text_px) + sizeof(void *) &&
            d->draw_text_px && d->measure_text_px;
@@ -89,10 +85,14 @@ struct Panel {
   bool clicked(double x, double y, double w, double h) {
     return mouse.click && over(x, y, w, h);
   }
+  // Of dots, not lines: some overlays stretch draw_line right across the screen.
   void chevron(double x, double cy, Tint c, bool left = false) {
-    double s = left ? -3 : 3;
-    line(x - s, cy - 6, x + s, cy, c, 2);
-    line(x + s, cy, x - s, cy + 6, c, 2);
+    constexpr int Dots = 8; // on each arm
+    constexpr double Thick = 2.2;
+    for (int i = -Dots; i <= Dots; i++) {
+      double in = 3 - 6. * abs(i) / Dots; // 3 at the tip, -3 at both ends
+      rect(x + (left ? -in : in) - Thick / 2, cy + 6. * i / Dots - Thick / 2, Thick, Thick, c, 1, Thick / 2);
+    }
   }
   // A key and what it does. Returns its width; draws only when asked to.
   double hint(double x, double cy, const string &key, const string &what, bool draw) {

@@ -9,5 +9,5 @@ for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\
 if not defined VS echo Visual Studio's C++ tools were not found.& exit /b 1
 call "%VS%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 >nul || exit /b 1
 rc /nologo /fo .build\onebind.res src\onebind.rc || exit /b 1
-cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS "/I%VISE_SDK%" /LD src\onebind.cpp /Fo.build\onebind.obj /link user32.lib gdi32.lib winhttp.lib .build\onebind.res /IMPLIB:.build\onebind.lib "/OUT:dist\plugins\!!OneBind.asi" || exit /b 1
+cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /wd4244 /wd4267 /D_CRT_SECURE_NO_WARNINGS "/I%VISE_SDK%" /LD src\onebind.cpp /Fo.build\onebind.obj /link user32.lib gdi32.lib winhttp.lib dwmapi.lib .build\onebind.res /IMPLIB:.build\onebind.lib "/OUT:dist\plugins\!!OneBind.asi" || exit /b 1
 copy /Y src\OneBind.luau dist\scripts\OneBind.luau >nul

@@ -1,4 +1,4 @@
-# OneBind 1.1.1
+# OneBind 1.2
 
 **One key for every mod menu.** OneBind is a small [VISE](https://github.com/letilav0/VISE) plugin. Press F6 and it lists every installed mod that has a menu of its own. Pick one and it opens. Back out of it and the list is there again, ready for the next one.
 
@@ -24,7 +24,7 @@ No more remembering which mod sits on which key, and no more two mods fighting o
 
 1. Close the game.
 2. Open the `bin` folder that has `vise_core.dll` in it.
-3. Copy the `plugins` and `scripts` folders from [OneBind1.1.1.zip](release/OneBind1.1.1.zip) into it.
+3. Copy the `plugins` and `scripts` folders from [OneBind1.2.zip](release/OneBind1.2.zip) into it.
 4. Start the game and press F6.
 
 Keep the file names. The `!!` makes OneBind load before the mods it lists.
@@ -41,11 +41,38 @@ To remove it, delete `plugins\!!OneBind.asi`, `plugins\!!OneBind.ini` and `scrip
 | Back to the list | The mod's own back key | The mod's own back button |
 | Close everything | F6 | Hold both stick clicks |
 | Set a mod's key | K | |
+| Add a mod menu | A, or **Add a mod menu** at the bottom of the list | **Add a mod menu**, then a keyboard for the name and key |
 | Customize the look | C, or **Customize** at the bottom of the list | **Customize** at the bottom of the list |
 
 The controller works in the list itself. Whether it works inside a mod's menu is up to that mod.
 
 If a row says **Set key**, OneBind could not find the key that opens that mod. Select it, press the key once, and it is remembered.
+
+## Add a mod menu yourself
+
+For a menu OneBind did not find, including one from a mod that does not use VISE:
+
+1. Press A in the list.
+2. Type a name and press Enter.
+3. Press the key that opens the mod's menu. Ctrl, Shift and Alt can go with it.
+4. Press Enter to add it to the list.
+
+To change or remove it later, select it and press K, or click **Edit**.
+
+These entries work differently from the mods OneBind finds:
+
+- **OneBind often can't tell if such a menu is open or closed.** It tries to return when you close it. If it doesn't, press F6.
+- OneBind presses the key as a keyboard would, so any other mod that uses the same key reacts too.
+- A mod that ignores simulated key presses will not open this way.
+
+How it knows when to return, without pressing anything to find out:
+
+- If the menu is a window of its own over the game, OneBind returns when that window is gone.
+- If not, OneBind returns when you press the key that closes the menu. That is the menu's own key, or the **Close key** you set.
+- It waits until the game is in front, no key is held and no other mod's menu is open. If you are already busy playing, it stays away.
+- Closing OneBind yourself never brings it back.
+
+It can return too early if the close key also goes back a page, and it won't return if you close a menu without a window by mouse or controller. Turn off **Return here after it** for an entry where this gets in the way.
 
 ## Customize
 
@@ -70,13 +97,14 @@ Press C in the list. The options open beside it, and every change shows at once:
 | `CheckForUpdates` | `1` | `0` turns the update check off. **Check for updates** in Customize does the same |
 | `[Look]` | | What you chose in Customize |
 | `[Keys]` | | Keys you set yourself, one line per mod |
+| `[Menus]` | | Menus you added yourself, for example `My mod = Ctrl+F9`. Optional after the key: `, close Esc` and `, stay away` |
 
 ## Updates
 
 When the game starts, OneBind asks GitHub which release is the newest. If yours is older, a message at the right of the screen says so for about ten seconds:
 
 > **OneBind**
-> 1.1.1 -> 1.2.0
+> 1.2.0 -> 1.2.1
 > Get updates @ github.com/nfmous/OneBind
 
 Nothing is downloaded or installed, and the request carries nothing about you or your mods. To turn it off, use **Check for updates** in Customize.
@@ -87,7 +115,9 @@ Nothing is downloaded or installed, and the request carries nothing about you or
 - VISE's own menu, with the pages other mods add to it.
 - Scripts in `scripts` that name their menu key, for example `menu_key = "F12"`.
 
-Not listed: mods that draw their own overlay outside VISE, and the launcher's own menu.
+- Menus you added yourself.
+
+Not found by itself: mods that draw their own overlay outside VISE, and the launcher's own menu. You can [add those yourself](#add-a-mod-menu-yourself) if a key opens them.
 
 ## How it works
 
@@ -106,6 +136,10 @@ While the list is open, the game gets no keyboard, mouse or controller input. If
 ## Build
 
 Needs Visual Studio's C++ tools and VISE's `vise.h`. Set `VISE_SDK` to the folder that holds it and run `build.cmd`. The result is in `dist`.
+
+## Changes
+
+See [CHANGELOG.md](https://github.com/nfmous/OneBind/blob/main/CHANGELOG.md).
 
 ## License
 
