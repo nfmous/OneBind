@@ -1,4 +1,4 @@
-# OneBind 1.2
+# OneBind 1.2.1
 
 **One key for every mod menu.** OneBind is a small [VISE](https://github.com/letilav0/VISE) plugin. Press F6 and it lists every installed mod that has a menu of its own. Pick one and it opens. Back out of it and the list is there again, ready for the next one.
 
@@ -24,7 +24,7 @@ No more remembering which mod sits on which key, and no more two mods fighting o
 
 1. Close the game.
 2. Open the `bin` folder that has `vise_core.dll` in it.
-3. Copy the `plugins` and `scripts` folders from [OneBind1.2.zip](release/OneBind1.2.zip) into it.
+3. Copy the `plugins` and `scripts` folders from [OneBind1.2.1.zip](release/OneBind1.2.1.zip) into it.
 4. Start the game and press F6.
 
 Keep the file names. The `!!` makes OneBind load before the mods it lists.
@@ -92,7 +92,7 @@ Press C in the list. The options open beside it, and every change shows at once:
 
 | Setting | Default | |
 |---|---|---|
-| `MenuKey` | `F6` | The key that opens the list: a name, or a Windows key code |
+| `MenuKey` | `F6` | The key that opens the list: a name such as `Delete`, or a Windows key code. Change it while the game is closed |
 | `ControllerOpens` | `1` | `0` turns the stick shortcut off |
 | `CheckForUpdates` | `1` | `0` turns the update check off. **Check for updates** in Customize does the same |
 | `[Look]` | | What you chose in Customize |
@@ -123,7 +123,7 @@ Not found by itself: mods that draw their own overlay outside VISE, and the laun
 
 1. **It loads first.** VISE starts each plugin by looking up its start function. OneBind stands in for that lookup, in memory only, and gives every later plugin a copy of VISE's function table in which registering a key or a drawing callback passes through OneBind. That is how it knows which mods have a menu.
 2. **It finds the key** in the mod's INI file or script.
-3. **It presses that key for that one mod.** Other mods on the same key do not notice. This is also why several mods can share F6: they no longer get it from the keyboard, only from OneBind.
+3. **It presses that key for that one mod.** Other plugins on the same key do not notice. Scripts run together in VISE, so scripts that share a key open together. This is also why several mods can share F6: they no longer get it from the keyboard, only from OneBind.
 4. **It notices when the menu closes.** A menu is a lot of extra text. OneBind counts how much text a mod draws, and when that drops back to what it was before, the list returns. The text itself goes straight from the mod to VISE.
 
 While the list is open, the game gets no keyboard, mouse or controller input. If a future VISE starts plugins in another way, `vise.log` says "cannot see other mods" and everything else runs as usual.

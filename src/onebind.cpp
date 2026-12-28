@@ -39,7 +39,7 @@ namespace fs = filesystem;
 
 vise_host_api_v1 api{};
 fs::path plugins, iniPath; // ...\plugins, ...\plugins\!!OneBind.ini
-constexpr const char *Version = "1.2";
+constexpr const char *Version = "1.2.1";
 
 vise_str_view_t view(const char *s) { return {s, strlen(s)}; }
 double seconds() {
@@ -109,6 +109,39 @@ string keySaved(int vk) { // a name keyCode() understands, or the key code
   }
   return s;
 }
+string trimmed(const string &s) {
+  auto a = s.find_first_not_of(" \t\"'"), b = s.find_last_not_of(" \t\r\"'");
+  return a == string::npos ? "" : s.substr(a, b - a + 1);
+}
+// A key in OneBind's own INI, as people write it: also Esc, a digit, "Page Up", and the
+// name Windows has for it in the player's language ("Suppr"). Not for other mods' INIs,
+// where such words can mean something else.
+int ownKey(string s) {
+  s = trimmed(s);
+  if (s.size() == 1 && isdigit(uint8_t(s[0])))
+    return s[0];
+  const string l = lower(s);
+  if (l == "esc" || l == "escape")
+    return VK_ESCAPE;
+  if (l == "backspace")
+    return VK_BACK;
+  if (l == "suppr")
+    return VK_DELETE;
+  if (int vk = keyCode(s))
+    return vk;
+  string close = s;
+  close.erase(remove_if(close.begin(), close.end(), [](char c) { return c == ' ' || c == '_'; }), close.end());
+  if (int vk = keyCode(close))
+    return vk;
+  if (!s.empty())
+    for (int vk = VK_BACK; vk < 255; vk++) {
+      wchar_t w[40];
+      const UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+      if (scan && GetKeyNameTextW(LONG(scan << 16 | extended(vk) << 24), w, 40) > 0 && !_wcsicmp(w, Type::wide(s).c_str()))
+        return vk;
+    }
+  return 0;
+}
 const pair<const char *, int> modNames[] = {
     {"Ctrl+", VISE_KEY_MOD_CTRL}, {"Shift+", VISE_KEY_MOD_SHIFT}, {"Alt+", VISE_KEY_MOD_ALT}};
 string chordName(int vk, int mods, bool saved = false) { // "Ctrl+F5"
@@ -126,8 +159,7 @@ void readChord(string s, int &vk, int &mods) {
       if (lower(s).rfind(lower(name), 0) == 0)
         s = s.substr(strlen(name)), mods |= bit, more = true;
   }
-  const string l = lower(s); // Esc and Backspace only here: in a mod's INI they are not what opens its menu
-  vk = s.size() == 1 && isdigit(uint8_t(s[0])) ? s[0] : l == "esc" || l == "escape" ? VK_ESCAPE : l == "backspace" ? VK_BACK : keyCode(s);
+  vk = ownKey(s);
 }
 string readText(const fs::path &p, size_t most = 2 << 20) {
   ifstream in(p, ios::binary);
@@ -157,16 +189,32 @@ int keyFromIni(const string &text) {
   }
   return best;
 }
+// The key that opens a script's menu. The surest way of writing it wins, wherever it stands:
+// a name that says so, then a press that switches a menu, then a plain "key".
 int keyFromScript(const string &text) {
-  static const regex named(R"((?:^|[\s{,(])(?:menu_?key|toggle_?key|open_?key|hot_?key|key)\s*=\s*["'](F\d{1,2}|INSERT|HOME|END|DELETE)["'])",
-                           regex::icase);
+  static const regex named(R"(\b((?:\w*(?:menu|toggle|open)_?(?:hot)?(?:key|bind)|key_?(?:menu|toggle|open))\w*)\s*=\s*(?:["'](\w+)["']|(0x[0-9a-f]+|\d+)\b))", regex::icase);
+  static const regex pressed(R"(just_pressed\(\s*["'](\w+)["']\s*\)\s*then\s+\w*(?:open|menu|visible|show)\w*\s*=\s*not\b)", regex::icase);
+  static const regex plain(R"((?:^|[\s{,(])(?:hot_?key|key)\s*=\s*["'](F\d{1,2}|INSERT|INS|HOME|END|DELETE|DEL)["'])", regex::icase);
+  for (sregex_iterator i(text.begin(), text.end(), named), end; i != end; ++i) {
+    const string name = lower((*i)[1]), word = (*i)[2];
+    if (name.find("pad") != string::npos || name.find("button") != string::npos || name.find("close") != string::npos)
+      continue;
+    if (word.size() == 1 || (!word.empty() && isdigit(uint8_t(word[0])))) // a letter or digit is rarely a menu key
+      continue;
+    if (int vk = keyCode(word.empty() ? string((*i)[3]) : word); vk >= VK_PRIOR)
+      return vk;
+  }
   smatch m;
-  return regex_search(text, m, named) ? keyCode(m[1]) : 0;
+  if (regex_search(text, m, pressed) && string(m[1]).size() > 1)
+    if (int vk = keyCode(m[1]))
+      return vk;
+  return regex_search(text, m, plain) ? keyCode(m[1]) : 0;
 }
 
 #include "look.hpp"
 // ---- settings -----------------------------------------------------------------
 int menuKey = VK_F6;
+string unreadKey; // what the INI says for MenuKey, if that is no key OneBind knows
 bool padOpens = true, checkUpdates = true;
 map<string, int> taught; // file name -> key the player pressed for it
 struct AddedMenu {
@@ -181,7 +229,7 @@ void save() {
   lock_guard<mutex> lock(saveGate);
   ofstream out(iniPath, ios::binary | ios::trunc);
   out << "[OneBind]\r\n; Opens OneBind. A name such as F6 or a Windows key code.\r\nMenuKey = "
-      << keySaved(menuKey) << "\r\n; 1 = holding both stick clicks opens it too\r\nControllerOpens = "
+      << (unreadKey.empty() ? keySaved(menuKey) : unreadKey) << "\r\n; 1 = holding both stick clicks opens it too\r\nControllerOpens = "
       << int(padOpens) << "\r\n; 1 = look on GitHub for a newer OneBind when the game starts\r\nCheckForUpdates = "
       << int(checkUpdates) << "\r\n\r\n[Look]\r\n";
   writeLook(out);
@@ -202,6 +250,7 @@ void load() {
   for (string row; getline(in, row);) {
     while (!row.empty() && isspace(uint8_t(row.back())))
       row.pop_back();
+    row.erase(0, min(row.size(), row.find_first_not_of(" \t")));
     if (row.empty() || row[0] == ';')
       continue;
     if (row[0] == '[') {
@@ -210,10 +259,19 @@ void load() {
       continue;
     }
     auto eq = row.rfind(" = ");
-    if (eq == string::npos)
-      continue;
-    string k = row.substr(0, eq), v = row.substr(eq + 3);
-    int vk = keyCode(v);
+    size_t after = eq + 3;
+    if (eq == string::npos) { // typed by hand, without the spaces
+      if (eq = row.rfind('='); eq == string::npos)
+        continue;
+      after = eq + 1;
+    }
+    string k = row.substr(0, eq), v = row.substr(after);
+    while (!k.empty() && isspace(uint8_t(k.back())))
+      k.pop_back();
+    if (auto note = v.find(" ;"); note != string::npos)
+      v.erase(note);
+    v = trimmed(v);
+    int vk = ownKey(v);
     if (menus) {
       AddedMenu m; // kept without a key too: the list then asks for one
       m.name = k;
@@ -234,8 +292,8 @@ void load() {
         taught[k] = vk;
     } else if (readLook(k, v))
       continue;
-    else if (k == "MenuKey" && vk)
-      menuKey = vk;
+    else if (k == "MenuKey")
+      vk ? void(menuKey = vk) : void(unreadKey = v);
     else if (k == "ControllerOpens")
       padOpens = v != "0";
     else if (k == "CheckForUpdates")
@@ -1572,6 +1630,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info) {
   applyLook();
   if (checkUpdates)
     update::start();
+  if (!unreadKey.empty())
+    say("MenuKey = " + unreadKey + " is not a key OneBind knows, so " + keyName(menuKey) + " opens it. Try a name such as Delete, or a Windows key code such as 0x2E.");
   say(caught ? "ready; press " + keyName(menuKey)
              : string("cannot see other mods: this VISE build looks plugins up differently"));
   return VISE_OK;
