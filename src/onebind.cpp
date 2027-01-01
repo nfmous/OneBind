@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -39,7 +40,7 @@ namespace fs = filesystem;
 
 vise_host_api_v1 api{};
 fs::path plugins, iniPath; // ...\plugins, ...\plugins\!!OneBind.ini
-constexpr const char *Version = "1.2.1";
+constexpr const char *Version = "1.3.1";
 
 vise_str_view_t view(const char *s) { return {s, strlen(s)}; }
 double seconds() {
@@ -65,7 +66,29 @@ const pair<const char *, int> keyNames[] = {
     {"DELETE", VK_DELETE}, {"DEL", VK_DELETE}, {"PAGEUP", VK_PRIOR}, {"PGUP", VK_PRIOR},
     {"PAGEDOWN", VK_NEXT}, {"PGDN", VK_NEXT}, {"PAUSE", VK_PAUSE}, {"SCROLL", VK_SCROLL},
     {"TAB", VK_TAB}, {"GRAVE", VK_OEM_3}, {"TILDE", VK_OEM_3}};
-int keyCode(string s) { // "F7", "0x76", "118", "VK_INSERT", "K"
+// Read, but never shown or written: VISE's names for scripts, then Windows's own.
+const pair<const char *, int> moreNames[] = {
+    {"XBUTTON1", VK_XBUTTON1}, {"MOUSE4", VK_XBUTTON1}, {"XBUTTON2", VK_XBUTTON2}, {"MOUSE5", VK_XBUTTON2},
+    {"MMB", VK_MBUTTON}, {"MOUSE3", VK_MBUTTON}, {"BACKSPACE", VK_BACK}, {"BACK", VK_BACK},
+    {"ENTER", VK_RETURN}, {"RETURN", VK_RETURN}, {"SHIFT", VK_SHIFT}, {"CTRL", VK_CONTROL},
+    {"CONTROL", VK_CONTROL}, {"ALT", VK_MENU}, {"MENU", VK_MENU}, {"CAPSLOCK", VK_CAPITAL},
+    {"CAPS", VK_CAPITAL}, {"ESC", VK_ESCAPE}, {"ESCAPE", VK_ESCAPE}, {"SPACE", VK_SPACE},
+    {"SPACEBAR", VK_SPACE}, {"LEFT", VK_LEFT}, {"UP", VK_UP}, {"RIGHT", VK_RIGHT}, {"DOWN", VK_DOWN},
+    {"MULTIPLY", VK_MULTIPLY}, {"ADD", VK_ADD}, {"SUBTRACT", VK_SUBTRACT}, {"DECIMAL", VK_DECIMAL},
+    {"DIVIDE", VK_DIVIDE}, {"LSHIFT", VK_LSHIFT}, {"RSHIFT", VK_RSHIFT}, {"LCTRL", VK_LCONTROL},
+    {"LCONTROL", VK_LCONTROL}, {"RCTRL", VK_RCONTROL}, {"RCONTROL", VK_RCONTROL}, {"LALT", VK_LMENU},
+    {"LMENU", VK_LMENU}, {"RALT", VK_RMENU}, {"RMENU", VK_RMENU}, {"SEMICOLON", VK_OEM_1},
+    {"EQUALS", VK_OEM_PLUS}, {"PLUS", VK_OEM_PLUS}, {"COMMA", VK_OEM_COMMA}, {"MINUS", VK_OEM_MINUS},
+    {"PERIOD", VK_OEM_PERIOD}, {"SLASH", VK_OEM_2}, {"LBRACKET", VK_OEM_4}, {"BACKSLASH", VK_OEM_5},
+    {"RBRACKET", VK_OEM_6}, {"APOSTROPHE", VK_OEM_7},
+    {"PRIOR", VK_PRIOR}, {"NEXT", VK_NEXT}, {"CAPITAL", VK_CAPITAL}, {"CLEAR", VK_CLEAR}, {"HELP", VK_HELP},
+    {"SNAPSHOT", VK_SNAPSHOT}, {"PRINTSCREEN", VK_SNAPSHOT}, {"PRTSC", VK_SNAPSHOT}, {"PRTSCN", VK_SNAPSHOT},
+    {"NUMLOCK", VK_NUMLOCK}, {"SCROLLLOCK", VK_SCROLL}, {"SEPARATOR", VK_SEPARATOR}, {"LWIN", VK_LWIN},
+    {"RWIN", VK_RWIN}, {"APPS", VK_APPS}, {"OEM_1", VK_OEM_1}, {"OEM_2", VK_OEM_2}, {"OEM_3", VK_OEM_3},
+    {"OEM_4", VK_OEM_4}, {"OEM_5", VK_OEM_5}, {"OEM_6", VK_OEM_6}, {"OEM_7", VK_OEM_7}, {"OEM_8", VK_OEM_8},
+    {"OEM_102", VK_OEM_102}, {"OEM_PLUS", VK_OEM_PLUS}, {"OEM_COMMA", VK_OEM_COMMA},
+    {"OEM_MINUS", VK_OEM_MINUS}, {"OEM_PERIOD", VK_OEM_PERIOD}};
+int keyCode(string s) { // "F7", "0x76", "118", "VK_INSERT", "K", "NUMPAD5"
   for (auto &c : s)
     c = char(toupper(uint8_t(c)));
   if (s.rfind("VK_", 0) == 0)
@@ -77,6 +100,12 @@ int keyCode(string s) { // "F7", "0x76", "118", "VK_INSERT", "K"
   for (auto &[name, vk] : keyNames)
     if (s == name)
       return vk;
+  for (auto &[name, vk] : moreNames)
+    if (s == name)
+      return vk;
+  for (string pad : {"NUMPAD", "NUM"})
+    if (s.size() == pad.size() + 1 && s.rfind(pad, 0) == 0 && isdigit(uint8_t(s.back())))
+      return VK_NUMPAD0 + s.back() - '0';
   if (s.size() == 1 && isalpha(uint8_t(s[0])))
     return s[0];
   char *end = nullptr;
@@ -85,9 +114,13 @@ int keyCode(string s) { // "F7", "0x76", "118", "VK_INSERT", "K"
 }
 bool extended(int vk) { // keys whose scan code is shared with the number pad
   return (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE || vk == VK_DIVIDE ||
-         vk == VK_NUMLOCK || vk == VK_SNAPSHOT || vk == VK_APPS;
+         vk == VK_NUMLOCK || vk == VK_SNAPSHOT || vk == VK_APPS || vk == VK_LWIN || vk == VK_RWIN || vk == VK_SLEEP ||
+         vk == VK_RCONTROL || vk == VK_RMENU || (vk >= VK_BROWSER_BACK && vk <= VK_LAUNCH_APP2);
 }
+bool modifier(int vk) { return (vk >= VK_SHIFT && vk <= VK_MENU) || (vk >= VK_LSHIFT && vk <= VK_RMENU); }
 string keyName(int vk) {
+  if (vk == VK_SNAPSHOT) // Windows has only its Alt+SysRq side
+    return "Print Screen";
   if (vk >= VK_F1 && vk <= VK_F24)
     return "F" + to_string(vk - VK_F1 + 1);
   for (auto &[name, code] : keyNames)
@@ -109,6 +142,31 @@ string keySaved(int vk) { // a name keyCode() understands, or the key code
   }
   return s;
 }
+// The key as a script or its stored data has it, where "5" is the key 5 and "[" is a key too.
+int scriptKey(const string &s) {
+  static const pair<char, int> signs[] = {
+      {'-', VK_OEM_MINUS}, {'=', VK_OEM_PLUS}, {'[', VK_OEM_4}, {']', VK_OEM_6}, {';', VK_OEM_1}, {'\'', VK_OEM_7},
+      {',', VK_OEM_COMMA}, {'.', VK_OEM_PERIOD}, {'/', VK_OEM_2}, {'\\', VK_OEM_5}, {'`', VK_OEM_3}};
+  if (s.size() == 1 && isdigit(uint8_t(s[0])))
+    return s[0];
+  if (s == "\\\\") // a backslash inside quotes
+    return VK_OEM_5;
+  for (auto &[sign, vk] : signs)
+    if (s.size() == 1 && s[0] == sign)
+      return vk;
+  return !s.empty() && isdigit(uint8_t(s[0])) ? 0 : keyCode(s);
+}
+// Keys that mostly do something inside a menu or in the game. A setting has to say plainly
+// that one of these opens the menu: "menu_key", not "menu_key_up".
+bool everyday(int vk) {
+  return vk < VK_PAUSE || modifier(vk) || vk == VK_ESCAPE || vk == VK_SPACE || (vk >= VK_LEFT && vk <= VK_DOWN);
+}
+bool plainName(string k) {
+  static const regex plain(R"((?:key)?(?:toggle|open|show)?(?:menu|overlay)?(?:toggle|open)?(?:hot)?(?:key|bind|vk)?(?:menu|toggle|open)?)");
+  k = lower(k);
+  k.erase(remove_if(k.begin(), k.end(), [](char c) { return c == '_' || c == ' ' || c == '.' || c == '-'; }), k.end());
+  return regex_match(k, plain);
+}
 string trimmed(const string &s) {
   auto a = s.find_first_not_of(" \t\"'"), b = s.find_last_not_of(" \t\r\"'");
   return a == string::npos ? "" : s.substr(a, b - a + 1);
@@ -117,6 +175,7 @@ string trimmed(const string &s) {
 // name Windows has for it in the player's language ("Suppr"). Not for other mods' INIs,
 // where such words can mean something else.
 int ownKey(string s) {
+  const string whole = s;
   s = trimmed(s);
   if (s.size() == 1 && isdigit(uint8_t(s[0])))
     return s[0];
@@ -133,6 +192,16 @@ int ownKey(string s) {
   close.erase(remove_if(close.begin(), close.end(), [](char c) { return c == ' ' || c == '_'; }), close.end());
   if (int vk = keyCode(close))
     return vk;
+  if (s == "~")
+    return VK_OEM_3;
+  if (s.empty() && !whole.empty()) // the ' key, which trimming took for a quote
+    return whole.find_first_not_of("' \t\r") == string::npos ? VK_OEM_7 : 0;
+  static const pair<const char *, int> sides[] = {
+      {"leftshift", VK_LSHIFT}, {"rightshift", VK_RSHIFT}, {"leftctrl", VK_LCONTROL},
+      {"rightctrl", VK_RCONTROL}, {"leftalt", VK_LMENU}, {"rightalt", VK_RMENU}};
+  for (auto &[name, vk] : sides)
+    if (lower(close) == name)
+      return vk;
   if (!s.empty())
     for (int vk = VK_BACK; vk < 255; vk++) {
       wchar_t w[40];
@@ -171,6 +240,7 @@ string readText(const fs::path &p, size_t most = 2 << 20) {
 // The key that opens a mod's menu, as its own INI states it.
 int keyFromIni(const string &text) {
   static const regex line(R"re(^[ \t]*([A-Za-z_][\w .-]*?)[ \t]*=[ \t]*"?([A-Za-z0-9_]+)"?)re");
+  static const regex chord(R"(^\s*\+)"); // Ctrl+F5 is not Ctrl
   int best = 0, score = 0;
   istringstream in(text);
   for (string row; getline(in, row);) {
@@ -184,7 +254,8 @@ int keyFromIni(const string &text) {
       continue;
     int points = has("menu") ? 4 : has("toggle") ? 3 : has("open") ? 2 : has("overlay") ? 2
                  : k == "key" || k == "hotkey" ? 1 : 0;
-    if (int vk = keyCode(m[2]); vk && points > score)
+    if (int vk = keyCode(m[2]); vk && points > score &&
+        (isdigit(uint8_t(string(m[2])[0])) || !everyday(vk) || (plainName(k) && !regex_search(string(m.suffix()), chord))))
       best = vk, score = points;
   }
   return best;
@@ -192,22 +263,30 @@ int keyFromIni(const string &text) {
 // The key that opens a script's menu. The surest way of writing it wins, wherever it stands:
 // a name that says so, then a press that switches a menu, then a plain "key".
 int keyFromScript(const string &text) {
-  static const regex named(R"(\b((?:\w*(?:menu|toggle|open)_?(?:hot)?(?:key|bind)|key_?(?:menu|toggle|open))\w*)\s*=\s*(?:["'](\w+)["']|(0x[0-9a-f]+|\d+)\b))", regex::icase);
-  static const regex pressed(R"(just_pressed\(\s*["'](\w+)["']\s*\)\s*then\s+\w*(?:open|menu|visible|show)\w*\s*=\s*not\b)", regex::icase);
+  static const regex named(R"re(\b((?:\w*(?:menu|toggle|open)_?(?:hot)?(?:key|bind)|key_?(?:menu|toggle|open))\w*)\s*=\s*(?:"([^"\s]{1,16})"|'([^'\s]{1,16})'|(0x[0-9a-f]+|\d+)\b))re", regex::icase);
+  static const regex pressed(R"re(just_pressed\(\s*(?:"([^"\s]{1,16})"|'([^'\s]{1,16})')\s*\)\s*then\s+\w*(?:open|menu|visible|show)\w*\s*=\s*not\b)re", regex::icase);
   static const regex plain(R"((?:^|[\s{,(])(?:hot_?key|key)\s*=\s*["'](F\d{1,2}|INSERT|INS|HOME|END|DELETE|DEL)["'])", regex::icase);
+  // Whether the script switches a menu on and off, so that even a letter must be its key.
+  static const regex switches(R"(\b(?:\w+[._])?(?:is_?)?(?:menu_?)?(?:open|menu|visible|shown?)(?:_?menu)?\s*=\s*not\b)", regex::icase);
   for (sregex_iterator i(text.begin(), text.end(), named), end; i != end; ++i) {
-    const string name = lower((*i)[1]), word = (*i)[2];
+    const string name = lower((*i)[1]), word = string((*i)[2]) + string((*i)[3]);
     if (name.find("pad") != string::npos || name.find("button") != string::npos || name.find("close") != string::npos)
       continue;
-    if (word.size() == 1 || (!word.empty() && isdigit(uint8_t(word[0])))) // a letter or digit is rarely a menu key
+    if (word.empty()) {
+      if (int vk = keyCode((*i)[4]); vk >= VK_PRIOR)
+        return vk;
       continue;
-    if (int vk = keyCode(word.empty() ? string((*i)[3]) : word); vk >= VK_PRIOR)
+    }
+    const int vk = scriptKey(word);
+    if (vk && ((word.size() > 1 && !everyday(vk)) || (plainName(name) && (name.find("menu") != string::npos || regex_search(text, switches)))))
       return vk;
   }
   smatch m;
-  if (regex_search(text, m, pressed) && string(m[1]).size() > 1)
-    if (int vk = keyCode(m[1]))
+  for (auto from = text.begin(); regex_search(from, text.end(), m, pressed); from = m.suffix().first) {
+    const string word = string(m[1]) + string(m[2]), line = m[0];
+    if (int vk = scriptKey(word); vk && ((word.size() > 1 && !everyday(vk)) || regex_search(line, switches)))
       return vk;
+  }
   return regex_search(text, m, plain) ? keyCode(m[1]) : 0;
 }
 
@@ -217,6 +296,7 @@ int menuKey = VK_F6;
 string unreadKey; // what the INI says for MenuKey, if that is no key OneBind knows
 bool padOpens = true, checkUpdates = true;
 map<string, int> taught; // file name -> key the player pressed for it
+set<string> only;        // file names of mods that open from OneBind only: their own key is kept from them
 struct AddedMenu {
   string name;
   int vk = 0, mods = 0;
@@ -236,6 +316,9 @@ void save() {
   out << "\r\n; Keys OneBind presses for mods that do not say theirs in an INI.\r\n[Keys]\r\n";
   for (auto &[name, vk] : taught)
     out << name << " = " << keySaved(vk) << "\r\n";
+  out << "\r\n; Mods that open from OneBind only. Their own key does not reach them.\r\n[OnlyHere]\r\n";
+  for (auto &name : only)
+    out << name << " = 1\r\n";
   out << "\r\n; Menus you added yourself: name = key. Ctrl+, Shift+ and Alt+ can go before the key."
          "\r\n; After the key: \", close Esc\" if another key closes it, \", stay away\" if OneBind should not return by itself.\r\n[Menus]\r\n";
   for (auto &m : added)
@@ -246,7 +329,7 @@ void load() {
   if (!fs::exists(iniPath))
     return save();
   istringstream in(readText(iniPath));
-  bool keys = false, menus = false;
+  bool keys = false, menus = false, here = false;
   for (string row; getline(in, row);) {
     while (!row.empty() && isspace(uint8_t(row.back())))
       row.pop_back();
@@ -256,6 +339,7 @@ void load() {
     if (row[0] == '[') {
       keys = row == "[Keys]";
       menus = row == "[Menus]";
+      here = row == "[OnlyHere]";
       continue;
     }
     auto eq = row.rfind(" = ");
@@ -290,6 +374,9 @@ void load() {
     } else if (keys) {
       if (vk)
         taught[k] = vk;
+    } else if (here) {
+      if (v != "0")
+        only.insert(k);
     } else if (readLook(k, v))
       continue;
     else if (k == "MenuKey")
@@ -337,6 +424,12 @@ struct Slot {
   int lastVk = 0; // for learning which key opens it
   double lastAt = -9;
   bool wasBusy = false;
+  decltype(&GetAsyncKeyState) asyncWas = nullptr, stateWas = nullptr; // set if it asks Windows for keys itself
+  atomic<bool> pollMenu{false}; // listed, and that is the only way it gets keys
+  atomic<bool> viaPoll{false};  // it takes keys both ways, and its menu key this way
+  atomic<bool> asked[256]{};    // the keys it has asked for
+  atomic<int> pollVk{0}, pollNew{0}; // the key OneBind presses for it now
+  atomic<int> quietVk{0};       // its own menu key, when that is kept from it
 } slots[Slots];
 atomic<int> used{0};
 mutex gate; // hooks
@@ -347,6 +440,7 @@ struct Mod {
   int slot = -1; // Added: which of the added menus
   string file, name;
   int vk = 0, mods = 0;
+  bool blind = false; // a plugin that draws its menu itself, where OneBind can't see it
 };
 vector<Mod> mods; // rebuilt whenever OneBind opens
 Meter scripts;
@@ -367,6 +461,22 @@ string note;
 atomic<double> escapeUntil{0};
 recursive_mutex nav; // everything above from here on
 
+// ---- keys kept from mods that open from OneBind only -------------------------------
+atomic<bool> quietScripts[256]; // kept from at least one script
+mutex scriptGate;               // the next three
+map<int, set<string>> quietFiles; // from which
+string passScript, pressScript; // the script whose key passes, and the one OneBind presses for
+atomic<bool> quietStale{true};
+double quietAt = -9;
+atomic<int> passVk{0}, passSlot{-1}; // while such a mod is open from here, its key is its alone
+bool keptFrom(int slot, int vk) { // not for scripts, see scriptAsync
+  if (vk <= 0 || vk > 255)
+    return false;
+  if (vk == passVk)
+    return slot != passSlot;
+  return slot >= 0 && slots[slot].quietVk == vk;
+}
+
 bool swallow(uint32_t vk) { return int(vk) == menuKey || state == Listing || state == Waiting; }
 
 void VISE_CALL keyWrap(void *user, uint32_t vk, int32_t down, uint32_t mods) {
@@ -374,6 +484,8 @@ void VISE_CALL keyWrap(void *user, uint32_t vk, int32_t down, uint32_t mods) {
   if (down && swallow(vk))
     return;
   if (int(vk) == menuKey)
+    return;
+  if ((down || vk == VK_SNAPSHOT) && keptFrom(h->slot, int(vk))) // Print Screen only comes as it is let go
     return;
   auto &s = slots[h->slot];
   if (down && !(mods & VISE_KEY_MOD_REPEAT)) {
@@ -460,6 +572,7 @@ vise_status_t enlist(int s, vector<unique_ptr<Hook>> &list, F add, void *ctx, vo
     return r;
   h->handle = handle;
   lock_guard<mutex> lock(gate);
+  quietStale = true;
   list.push_back(move(h)); // kept for good: the host may still be inside it
   return r;
 }
@@ -603,17 +716,60 @@ int64_t VISE_CALL bridgeWrap(void *table) {
 // key OneBind presses for it looks down for a moment.
 SHORT(WINAPI *realAsync)(int) = GetAsyncKeyState;
 atomic<int> fakeVk{0}, scriptVk{0};
-SHORT asyncFor(int vk, int pressed) {
+SHORT asyncFor(int vk, int pressed, int slot) {
   if (vk && vk == pressed)
     return SHORT(0x8001);
   if (vk == menuKey)
     return 0;
-  if (state == Listing || state == Waiting)
+  if (state == Listing || state == Waiting || keptFrom(slot, vk))
     return 0;
   return realAsync(vk);
 }
-SHORT WINAPI asyncWrap(int vk) { return asyncFor(vk, fakeVk); }
-SHORT WINAPI scriptAsync(int vk) { return asyncFor(vk, scriptVk); }
+int viseSlot = -1;
+SHORT WINAPI asyncWrap(int vk) { return asyncFor(vk, fakeVk, viseSlot); }
+#include "caller.hpp"
+SHORT WINAPI scriptAsync(int vk) { // the script runtime, for one script at a time
+  const bool pressed = vk && vk == scriptVk, pass = vk && vk == passVk, quiet = vk > 0 && vk < 256 && quietScripts[vk];
+  if (!pressed && !pass && !quiet) {
+    static atomic<int> turn{0};
+    if (!caller::learned && caller::tries > 0 && ++turn % 7 == 0)
+      caller::script(luau);
+    return asyncFor(vk, 0, -1);
+  }
+  const string who = caller::script(luau); // "" if unknown: then it could be any of them
+  lock_guard<mutex> lock(scriptGate);
+  if (pressed && (who.empty() || who == pressScript))
+    return SHORT(0x8001);
+  if (vk == menuKey || state == Listing || state == Waiting)
+    return 0;
+  if (pass ? passSlot >= 0 || !(who.empty() || who == passScript) : quiet && (who.empty() || quietFiles[vk].count(who)))
+    return 0;
+  return realAsync(vk);
+}
+// Any other plugin that asks Windows. It gets the plain answer, unless OneBind presses the key
+// for it or keeps the key from it.
+SHORT pollFor(int slot, int vk, SHORT real) {
+  auto &s = slots[slot];
+  if (vk > 0 && vk < 256 && !s.asked[vk] && !s.asked[vk].exchange(true))
+    quietStale = true;
+  if (vk && vk == s.pollVk)
+    return SHORT(0x8000 | s.pollNew.exchange(0)); // "pressed since you last asked" is true once
+  if (keptFrom(slot, vk) || (s.pollMenu && (vk == menuKey || state == Listing || state == Waiting)))
+    return 0;
+  return real;
+}
+template <int S> SHORT WINAPI pollAsync(int vk) { // Windows is always asked, so that no old press is left over for later
+  auto was = slots[S].asyncWas;
+  return pollFor(S, vk, was && was != GetAsyncKeyState ? was(vk) : realAsync(vk));
+}
+template <int S> SHORT WINAPI pollState(int vk) {
+  auto was = slots[S].stateWas;
+  return pollFor(S, vk, (was ? was : GetKeyState)(vk));
+}
+template <int... I> auto pollers(integer_sequence<int, I...>) {
+  return array<pair<decltype(&GetAsyncKeyState), decltype(&GetKeyState)>, sizeof...(I)>{{{pollAsync<I>, pollState<I>}...}};
+}
+const auto polls = pollers(make_integer_sequence<int, Slots>{});
 bool scriptKeys = false; // the script runtime asks us
 FARPROC(WINAPI *luauRealProc)(HMODULE, LPCSTR) = GetProcAddress;
 FARPROC WINAPI luauProc(HMODULE m, LPCSTR name) { // it looks the function up on first use
@@ -714,10 +870,25 @@ FARPROC WINAPI procWrap(HMODULE m, LPCSTR name) {
       if (file == "vise-menu.asi" &&
           (swapImport(m, "GetAsyncKeyState", (void *)asyncWrap, (void **)&realAsync) ||
            swapDelayed(m, "GetAsyncKeyState", (void *)asyncWrap)))
-        viseMenu = m;
+        viseMenu = m, viseSlot = s;
       if (file == "vise-luau.asi") {
         luau = m;
         scriptKeys = swapImport(m, "GetProcAddress", (void *)luauProc, (void **)&luauRealProc);
+      }
+      if (file != "vise-menu.asi" && file != "vise-luau.asi") {
+        auto &t = slots[s];
+        void *was = nullptr;
+        if (swapImport(m, "GetAsyncKeyState", (void *)polls[s].first, &was)) {
+          if (was)
+            t.asyncWas = (decltype(t.asyncWas))was;
+        } else if (swapDelayed(m, "GetAsyncKeyState", (void *)polls[s].first))
+          t.asyncWas = GetAsyncKeyState;
+        was = nullptr;
+        if (swapImport(m, "GetKeyState", (void *)polls[s].second, &was)) {
+          if (was)
+            t.stateWas = (decltype(t.stateWas))was;
+        } else if (swapDelayed(m, "GetKeyState", (void *)polls[s].second))
+          t.stateWas = GetKeyState;
       }
     } else if (s >= 0) {
       slots[s].stop = (vise_plugin_shutdown_fn)r;
@@ -750,19 +921,41 @@ int keyOf(const Mod &m) {
   }
   if (auto it = taught.find(m.file); it != taught.end())
     return it->second;
-  if (m.kind == Plugin)
-    return keyFromIni(readText(plugins / fs::u8path(dropExtension(m.file) + ".ini")));
+  if (m.kind == Plugin) { // next to it, or in a folder with its name
+    const auto name = dropExtension(m.file);
+    for (auto &n : {name, name.substr(min(name.size(), name.find_first_not_of('!')))})
+      for (auto &p : {plugins / fs::u8path(n + ".ini"), plugins / fs::u8path(n) / fs::u8path(n + ".ini")})
+        if (int k = n.empty() ? 0 : keyFromIni(readText(p)))
+          return k;
+    return 0;
+  }
   auto folder = plugins.parent_path() / "scripts";
   // A key changed inside the script's own menu is kept in its stored data.
-  static const regex kept(R"re("menu_key"\s*:\s*\{[^}]*"key"\s*:\s*"(\w+)")re");
+  static const regex kept(R"re("menu_key"\s*:\s*\{[^}]*"key"\s*:\s*"([^"\s]+)")re");
   auto data = readText(folder / ".data" / fs::u8path(dropExtension(m.file) + ".json"));
   smatch found;
   if (regex_search(data, found, kept))
-    if (int k = keyCode(found[1]))
+    if (int k = scriptKey(found[1]))
       return k;
   return keyFromScript(readText(folder / fs::u8path(m.file)));
 }
+void keepQuiet() { // which keys to keep from which mods, from the list as it is now
+  map<int, set<string>> files;
+  int plugin[Slots]{};
+  for (auto &m : mods)
+    if (m.vk > 0 && m.vk < 256 && m.kind != Added && only.count(m.file))
+      m.kind == Script ? void(files[m.vk].insert(m.file)) : void(plugin[m.slot] = m.vk);
+  {
+    lock_guard<mutex> lock(scriptGate);
+    quietFiles = files;
+  }
+  for (int i = 0; i < 256; i++)
+    quietScripts[i] = files.count(i) > 0;
+  for (int i = 0; i < Slots; i++)
+    slots[i].quietVk = plugin[i];
+}
 void findMods() {
+  quietStale = false;
   mods.clear();
   for (int i = 0, n = used; i < n; i++) {
     auto &s = slots[i];
@@ -777,10 +970,19 @@ void findMods() {
       auto live = [&](auto &list) {
         return any_of(list.begin(), list.end(), [&](auto &h) { return h->slot == i && h->fn; });
       };
-      if (!live(keys) || !live(huds)) // takes keys and draws: it has a menu
-        continue;
+      const bool told = live(keys);
+      if (!told || !live(huds)) { // else it takes keys and draws: it has a menu
+        // Many mods ask Windows about keys. One has a menu if its settings name a menu key and it asks for that one.
+        m.vk = keyOf(m);
+        s.pollMenu = m.vk > 0 && m.vk < 256 && s.asked[m.vk];
+        if (!s.pollMenu)
+          continue;
+        m.blind = !live(huds);
+      } else
+        s.pollMenu = false;
     }
-    m.vk = keyOf(m);
+    if (!m.vk)
+      m.vk = keyOf(m);
     mods.push_back(m);
   }
   error_code e;
@@ -799,6 +1001,7 @@ void findMods() {
     mods.push_back({Added, i, "Added by you" + (a.vk ? ", " + chordName(a.vk, a.mods) : ""), a.name, a.vk, a.mods});
   }
   sort(mods.begin(), mods.end(), [](auto &a, auto &b) { return lower(a.name) < lower(b.name); });
+  keepQuiet();
 }
 Meter *meterOf(const Mod &m) {
   return m.kind == Script ? &scripts : m.kind == Plugin ? &slots[m.slot].meter : nullptr;
@@ -864,11 +1067,23 @@ void deliver(const Mod &m, bool down) {
         if (h->slot == m.slot && h->fn)
           calls.push_back({(vise_key_fn)h->fn, h->user});
     }
+    auto &s = slots[m.slot];
+    if (m.blind && down)
+      watchFor(m);
+    if (s.pollMenu || s.viaPoll || (!down && s.pollVk)) {
+      s.pollNew = down;
+      s.pollVk = down ? m.vk : 0;
+      return;
+    }
     for (auto &[fn, user] : calls)
       fn(user, uint32_t(m.vk), down, 0);
   } else if (m.kind == ViseMenu) {
     fakeVk = down ? m.vk : 0;
   } else {
+    {
+      lock_guard<mutex> lock(scriptGate);
+      pressScript = m.file;
+    }
     scriptVk = down ? m.vk : 0;
   }
 }
@@ -884,7 +1099,7 @@ void pressTick() {
     lock_guard<recursive_mutex> lock(nav);
     if (presses.empty())
       return;
-    if (presses.front().kind == Added) {
+    if (presses.front().kind == Added || presses.front().blind) {
       if (state != Closed) { // OneBind is back already, and the press would land in it
         presses.erase(presses.begin());
         return;
@@ -908,6 +1123,13 @@ bool (*handsOff)() = [] { // nothing held that the next menu would also react to
   return true;
 };
 void go(State s) {
+  const bool its = s == Inside && only.count(target.file);
+  {
+    lock_guard<mutex> lock(scriptGate);
+    passScript = its && target.kind == Script ? target.file : "";
+  }
+  passSlot = its && target.kind != Script ? target.slot : -1;
+  passVk = its ? target.vk : 0;
   state = s;
   page = ListPage;
   since = clockNow();
@@ -988,7 +1210,7 @@ void follow() { // once per frame
     // also land in the mod's menu.
     if ((!handsOff() || padBits) && t - since < 1.5)
       return;
-    if (target.kind == Added) { // leave it alone; away.hpp looks for its end
+    if (target.kind == Added || target.blind) { // leave it alone; away.hpp looks for its end
       go(Closed);
       presses.push_back(target);
       return;
@@ -1018,12 +1240,45 @@ void follow() { // once per frame
       m->base = m->now; // it was open already and that press closed it
       since = t;
       presses.push_back(target);
+    } else if (t - since > 2 && target.kind == Plugin && !slots[target.slot].viaPoll && !slots[target.slot].pollMenu &&
+               slots[target.slot].asked[target.vk & 255]) {
+      slots[target.slot].viaPoll = true; // told of the key, it did nothing: perhaps it asks Windows for this one
+      slots[target.slot].meter.base = slots[target.slot].meter.now;
+      since = t;
+      presses.push_back(target);
     } else if (t - since > 2 && target.kind != Script) {
+      if (target.kind == Plugin)
+        slots[target.slot].viaPoll = false;
       note = target.name + " did not open with " + keyName(target.vk) +
              ". Press K to set its key.";
       showList();
     }
   }
+}
+void keepKey(const Mod &m) { // its own key stops opening it, or does so again
+  note.clear();
+  if (m.kind == Added)
+    note = "OneBind presses this key as a keyboard would, so it can't keep it from this menu.";
+  else if (!m.vk)
+    note = "Set its key first: press K.";
+  else {
+    if (!only.erase(m.file))
+      only.insert(m.file);
+    save();
+    keepQuiet();
+  }
+}
+string aboutKey(const Mod &m) { // what else its key does, if there is something to say
+  const string key = keyName(m.vk);
+  const bool kept = only.count(m.file) && m.vk;
+  const Mod *other = nullptr;
+  for (auto &o : mods)
+    if (&o != &m && m.vk && o.vk == m.vk && !o.mods && !other && (kept ? m.kind == Script && o.kind == Script && !only.count(o.file) && !caller::learned : !only.count(o.file)))
+      other = &o;
+  if (kept)
+    return key + " no longer opens this, only OneBind does." +
+           (other ? " " + other->name + " is a script too, so " + key + " is off for it as well." : "");
+  return other ? key + " opens " + other->name + " too. Press F to turn " + key + " off for this one." : "";
 }
 void listPress(const Stroke &k) { // while the list shows
   const int vk = k.vk;
@@ -1038,7 +1293,7 @@ void listPress(const Stroke &k) { // while the list shows
   if (asking) {
     if (vk == VK_ESCAPE)
       asking = false;
-    else if (vk != menuKey && vk > VK_XBUTTON2 && vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU)
+    else if (vk != menuKey && vk > VK_XBUTTON2 && !modifier(vk))
       teach(vk);
     return;
   }
@@ -1061,6 +1316,10 @@ void listPress(const Stroke &k) { // while the list shows
       asking = true;
     }
     break;
+  case 'F':
+    if (row < n)
+      keepKey(mods[row]);
+    break;
   case VK_ESCAPE: case VK_BACK: leave(); break;
   }
 }
@@ -1080,8 +1339,16 @@ wchar_t letterOf(int vk, uint32_t mods) { // on the thread that got the key: it 
 }
 atomic<bool> padHints{false};
 void VISE_CALL onKey(void *, uint32_t vk, int32_t down, uint32_t mods) {
+  // Windows reports Print Screen only when it is let go, and both Shifts as one key.
+  static atomic<bool> printed{false};
+  if (vk == VK_SNAPSHOT && !down && !printed.exchange(false))
+    down = 1;
+  else if (vk == VK_SNAPSHOT && down)
+    printed = true;
   if (!down)
     return;
+  if (menuKey >= VK_LSHIFT && menuKey <= VK_RMENU && int(vk) == VK_SHIFT + (menuKey - VK_LSHIFT) / 2 && realAsync(menuKey) & 0x8000)
+    vk = menuKey;
   bool repeat = mods & VISE_KEY_MOD_REPEAT;
   if (repeat && page != EntryPage && vk != VK_UP && vk != VK_DOWN && !(page != ListPage && (vk == VK_LEFT || vk == VK_RIGHT)))
     return;
@@ -1114,7 +1381,8 @@ void VISE_CALL receive(void *, vise_str_view_t, vise_str_view_t p) {
 }
 bool keyboard() { // LarpMoreBetter can show the keyboard to the game as a pad
   for (int k = 8; k < 255; k++)
-    if ((k < 0xC3 || k > 0xDA) && (GetAsyncKeyState(k) & 0x8000))
+    if ((k < 0xC3 || k > 0xDA) && k != VK_NUMLOCK && k != VK_CAPITAL && k != VK_SCROLL && // these can seem held for hours
+        (realAsync(k) & 0x8000))
       return true;
   return false;
 }
@@ -1137,16 +1405,17 @@ void step() {
   static guard::Reader reader;
   uint32_t real = 0, hits = 0;
   int kind = 0;
-  if (reader.take(real, hits, kind)) {
+  const bool itself = reader.take(real, hits, kind); // then no key can pass for a button
+  if (itself) {
     auto fold = [](uint32_t v) { return (v & 0xffff) | (v >> 16 & 15); };
     bits = fold(real);
     fresh = fold(hits);
     family = kind;
   }
   if (bits | fresh) {
-    if (typing())
+    if (!itself && typing())
       typedAt = t;
-    if (t - typedAt < .3)
+    if (!itself && t - typedAt < .3)
       muted |= bits | fresh;
   }
   fresh &= ~muted;
@@ -1314,13 +1583,16 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
   // The longest text on show sets the width. Messages wrap once they pass 560.
   const string title = "OneBind", total = to_string(n) + (n == 1 ? " mod" : " mods"),
                press = "Press the key that opens this menu";
-  auto chip = [](const Mod &m) { return !m.vk ? "Set key" : m.kind == Added ? "Edit" : ""; };
+  auto chip = [](const Mod &m) { return !m.vk ? "Set key" : m.kind == Added ? "Edit" : only.count(m.file) ? "Only here" : ""; };
+  const string keyNote = row < n ? aboutKey(mods[row]) : "";
   const string about = !note.empty() ? note
                        : asking      ? "You only need to do this once."
                        : row == addRow()  ? "For a menu that is not in this list."
                        : row == lookRow() ? "Change the font, colors and more."
                        : mods[row].kind == Added ? added[mods[row].slot].comeBack ? "If you do not return here after it, press " + keyName(menuKey) + "."
                                                                                   : "After closing it, press " + keyName(menuKey) + " to return here."
+                       : !keyNote.empty() ? keyNote
+                       : mods[row].blind ? "If you do not return here after it, press " + keyName(menuKey) + "."
                        : n           ? "Back out of a mod to return here."
                                      : "Mods appear here once they load.";
   double inner = max(p.width(title, 30, true) + 32 + p.width(total, 17), min(560., p.width(about, 17)));
@@ -1338,8 +1610,10 @@ void drawList(const vise_draw_api_v1 *d, double dt) {
     hints = {{"Esc", "Cancel"}};
   else if (row >= n)
     hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"Esc", "Close"}};
-  else
+  else if (mods[row].kind == Added || !mods[row].vk)
     hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"K", mods[row].kind == Added ? "Edit" : "Set key"}, {"Esc", "Close"}};
+  else
+    hints = {{"Arrows", "Move"}, {"Enter", "Open"}, {"K", "Set key"}, {"F", "Turn " + keyName(mods[row].vk) + (only.count(mods[row].file) ? " on" : " off")}, {"Esc", "Close"}};
   for (auto &h : hints)
     inner = max(inner, p.hint(0, 0, h.first, h.second, false));
   double want = min(widest, inner + 2 * Pad);
@@ -1523,6 +1797,11 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
   double t = clockNow(), dt = clamp(t - last, 0., .1);
   last = t;
   scripts.frame();
+  if (quietStale && state == Closed && !only.empty() && t - quietAt > 1) { // mods have loaded: learn their keys
+    quietAt = t;
+    lock_guard<recursive_mutex> lock(nav);
+    findMods();
+  }
   for (int i = 0, n = used; i < n; i++) {
     auto &s = slots[i];
     s.meter.frame();
@@ -1558,6 +1837,7 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
   pad::step();
   follow();
   comeBack(dt);
+  passAway();
   drawList(d, dt);
   drawToast(d, dt);
   custom::flush(state != Listing);

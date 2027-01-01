@@ -1,4 +1,4 @@
-// Coming back after a menu the player added by hand. OneBind cannot see such a menu, so it
+// Coming back after a menu the player added by hand, or one a mod draws itself. OneBind cannot see such a menu, so it
 // watches for one of two things, and never presses anything to find out:
 //  - a window that appeared over the game right after the key press, and is gone again
 //  - if there was none: the player pressing the key that closes the menu
@@ -55,14 +55,25 @@ constexpr double Opens = 1.5; // how long a menu may take to show its window
 void watchFor(const Mod &m) { // just before its key is pressed
   lock_guard<recursive_mutex> lock(nav);
   away = {};
-  if (m.slot < 0 || m.slot >= int(added.size()) || !added[m.slot].comeBack)
+  if (m.kind == Added && (m.slot < 0 || m.slot >= int(added.size()) || !added[m.slot].comeBack))
     return;
   away.mod = m;
-  away.menu = added[m.slot];
+  if (m.kind == Added)
+    away.menu = added[m.slot];
+  else
+    away.menu.vk = m.vk;
   away.area = gameArea();
   away.before = windowsOver(away.area);
   away.at = away.front = clockNow();
   away.on = true;
+}
+void passAway() { // a mod that opens from OneBind only still gets its key while its menu may be open
+  lock_guard<recursive_mutex> lock(nav);
+  if (state == Inside)
+    return;
+  const bool its = away.on && away.mod.blind && only.count(away.mod.file) && !(away.escape && clockNow() - away.escape > 5);
+  passSlot = its ? away.mod.slot : -1;
+  passVk = its ? away.mod.vk : 0;
 }
 bool chordDown(int vk, int mods) {
   auto held = [](int k) { return (realAsync(k) & 0x8000) != 0; };

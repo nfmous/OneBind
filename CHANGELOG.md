@@ -1,5 +1,19 @@
 # Changes
 
+## 1.3.1
+
+### New
+
+- **Turn off a mod's own key.** Select a mod in the list and press F. Its own key stops opening it, so another mod can use that key, and only OneBind opens it. Press F again to turn the key back on. It is off for every mod until you choose it.
+- **Key clashes are shown.** If two mods in the list open with the same key, OneBind says so when you select one.
+- **More mods are found.** OneBind now also lists plugins that read the keyboard themselves, if their settings file names a menu key, and finds settings files kept in a folder with the mod's name.
+
+### Fixed
+
+- **The controller did nothing in OneBind while Windows reported Num Lock, Caps Lock or Scroll Lock as held.**
+- **Scripts that share a key no longer open together** when you pick one of them in OneBind.
+- Many more key names are read from mods and settings files, Print Screen and left or right Shift, Ctrl and Alt can open OneBind, and some keys of menus you added are no longer pressed as their number pad twin.
+
 ## 1.2.1
 
 ### Fixed
